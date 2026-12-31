@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: "/KusumaraSkinStudio/",
     plugins: [
       react(),
       tailwindcss(),
