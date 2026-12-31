@@ -4,10 +4,8 @@ import {
   Brush,
   Eraser,
   Eye,
-  EyeOff,
   Grid3x3,
   Hand,
-  Layers,
   Maximize2,
   MousePointer2,
   Paintbrush,
@@ -29,17 +27,22 @@ import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import { TOOLS_3D, isToolSupportedIn3D } from '../engine/workspaceTools';
 import { countVisibleParts } from '../engine/partVisibility';
 import { DEFAULT_POSE_ID } from '../engine/poses';
-import { useSkinStore, skinBuffers } from '../stores/skinStore';
+import {
+  checkSelectedLayerEditable,
+  getCompositeBuffer,
+  getSplitCompositeBuffers,
+  layerBuffers,
+  useSkinStore,
+} from '../stores/skinStore';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/skin';
 import { cn } from '../lib/utils';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { PaneColorPickerButton } from './PaneColorPickerButton';
 import { BrushSettingsPanel } from './BrushSettingsPanel';
 import { PoseSelector } from './PoseSelector';
-import { LayerPanel } from './LayerPanel';
 import { PartsVisibilityPanel } from './PartsVisibilityPanel';
 import { ViewSettingsPanel } from './ViewSettingsPanel';
 
@@ -104,7 +107,7 @@ export const SkinViewport: React.FC = () => {
   const lastHitRef = useRef<Stroke3DSample | null>(null);
   const lastPointerPosRef = useRef<{ x: number; y: number; altKey: boolean } | null>(null);
   const strokeSessionRef = useRef<BrushStrokeSession | null>(null);
-  const strokeLayerRef = useRef<'base' | 'outer'>('base');
+  const strokeLayerIdRef = useRef<string>('');
   const strokeToolRef = useRef<ToolId>('pencil');
   const rightClickRef = useRef<{ x: number; y: number; active: boolean }>({
     x: 0,
@@ -114,12 +117,15 @@ export const SkinViewport: React.FC = () => {
 
   const model = useSkinStore((s) => s.model);
   const format = useSkinStore((s) => s.format);
-  const activeLayer = useSkinStore((s) => s.activeLayer);
+  const activeUvRegion = useSkinStore((s) => s.activeUvRegion);
+  const selectedLayerId = useSkinStore((s) => s.selectedLayerId);
+  const isolatedLayerId = useSkinStore((s) => s.isolatedLayerId);
   const layers = useSkinStore((s) => s.layers);
   const textureVersion = useSkinStore((s) => s.textureVersion);
   const setModel = useSkinStore((s) => s.setModel);
-  const setActiveLayer = useSkinStore((s) => s.setActiveLayer);
-  const toggleLayerVisibility = useSkinStore((s) => s.toggleLayerVisibility);
+  const setActiveUvRegion = useSkinStore((s) => s.setActiveUvRegion);
+
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
 
   const activeTool3d = useToolStore((s) => s.activeTool3d);
   const toolSettings3d = useToolStore((s) => s.settingsByTool[s.activeTool3d]);
@@ -155,18 +161,19 @@ export const SkinViewport: React.FC = () => {
     const skinState = useSkinStore.getState();
     const editorState = useEditorStore.getState();
     const toolState = useToolStore.getState();
+    const split = getSplitCompositeBuffers();
     renderer.updateSkinBuffers(
-      skinBuffers.base,
-      skinBuffers.outer,
+      split.base,
+      split.outer,
       skinState.format,
       skinState.model,
-      skinState.layers.base.visible,
-      skinState.layers.base.opacity,
-      skinState.layers.outer.visible,
-      skinState.layers.outer.opacity,
+      true,
+      1,
+      true,
+      1,
     );
     renderer.updateLighting(editorState.lighting);
-    renderer.updateViewportSettings(editorState.viewport, skinState.activeLayer);
+    renderer.updateViewportSettings(editorState.viewport, skinState.activeUvRegion);
     renderer.setPartVisibility(editorState.partVisibility);
     renderer.setCloneSourceMarker(
       toolState.activeTool3d === 'clone' || toolState.clonePickingPane === '3d'
@@ -180,29 +187,22 @@ export const SkinViewport: React.FC = () => {
     };
   }, []);
 
-  // Push texture buffer and layer visibility updates without rebuilding the 3D scene
+  // Push composited layer stack updates without rebuilding the 3D scene
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
+    const split = getSplitCompositeBuffers();
     renderer.updateSkinBuffers(
-      skinBuffers.base,
-      skinBuffers.outer,
+      split.base,
+      split.outer,
       format,
       model,
-      layers.base.visible,
-      layers.base.opacity,
-      layers.outer.visible,
-      layers.outer.opacity,
+      true,
+      1,
+      true,
+      1,
     );
-  }, [
-    textureVersion,
-    format,
-    model,
-    layers.base.visible,
-    layers.base.opacity,
-    layers.outer.visible,
-    layers.outer.opacity,
-  ]);
+  }, [textureVersion, format, model, layers, isolatedLayerId]);
 
   // Sync Clone source marker on 3D character when active
   useEffect(() => {
@@ -216,18 +216,18 @@ export const SkinViewport: React.FC = () => {
     rendererRef.current?.updateLighting(lighting);
   }, [lighting]);
 
-  // Sync viewport settings & active layer for raycasting + navigation adapter
+  // Sync viewport settings & active UV region for raycasting + navigation adapter
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
-    renderer.updateViewportSettings(viewport, activeLayer);
+    renderer.updateViewportSettings(viewport, activeUvRegion);
     if (!paintingRef.current) {
       renderer.setOrbitEnabled(true);
     }
     if (viewport.interactionMode !== 'paint') {
       renderer.hideHoverMarker();
     }
-  }, [viewport, activeLayer]);
+  }, [viewport, activeUvRegion]);
 
   // Sync independent body part visibility immediately
   useEffect(() => {
@@ -242,12 +242,12 @@ export const SkinViewport: React.FC = () => {
     }
   }, [
     viewport.interactionMode,
-    activeLayer,
+    activeUvRegion,
+    selectedLayerId,
+    isolatedLayerId,
     activeTool3d,
     model,
     format,
-    layers.base.visible,
-    layers.outer.visible,
     partVisibility,
   ]);
 
@@ -265,9 +265,9 @@ export const SkinViewport: React.FC = () => {
     activeTool3d,
     primaryColor,
     toolSettings3d.brushSize,
-    activeLayer,
-    layers.base.visible,
-    layers.outer.visible,
+    activeUvRegion,
+    selectedLayerId,
+    isolatedLayerId,
     partVisibility,
     viewport.interactionMode,
   ]);
@@ -291,7 +291,8 @@ export const SkinViewport: React.FC = () => {
     if (!hit) return false;
     const skinState = useSkinStore.getState();
     const toolState = useToolStore.getState();
-    const sample = getPixel(skinBuffers[hit.layer], skinState.format, hit.x, hit.y);
+    const composite = getCompositeBuffer();
+    const sample = getPixel(composite, skinState.format, hit.x, hit.y);
     if (sample.a > 0) {
       const hex = rgbToHex(sample.r, sample.g, sample.b);
       toolState.setPrimaryColor(hex, true);
@@ -335,17 +336,18 @@ export const SkinViewport: React.FC = () => {
     lastHitRef.current = result.segments.length > 0 ? hit : null;
 
     if (changed) {
+      skinState.bumpTexture();
+      const split = getSplitCompositeBuffers();
       rendererRef.current?.updateSkinBuffers(
-        skinBuffers.base,
-        skinBuffers.outer,
+        split.base,
+        split.outer,
         skinState.format,
         skinState.model,
-        skinState.layers.base.visible,
-        skinState.layers.base.opacity,
-        skinState.layers.outer.visible,
-        skinState.layers.outer.opacity,
+        true,
+        1,
+        true,
+        1,
       );
-      skinState.bumpTextureVersion();
     }
   };
 
@@ -390,10 +392,10 @@ export const SkinViewport: React.FC = () => {
           const cap = TOOL_CAPABILITIES[strokeToolRef.current];
           skinState.commitHistory(
             `3D ${cap?.label ?? 'Paint'}`,
-            strokeLayerRef.current,
+            strokeLayerIdRef.current,
             changes,
           );
-          skinState.bumpTextureVersion();
+          skinState.bumpTexture();
           if (
             strokeToolRef.current !== 'eraser' &&
             strokeToolRef.current !== 'blend' &&
@@ -435,6 +437,7 @@ export const SkinViewport: React.FC = () => {
             x: hit.x,
             y: hit.y,
             layer: hit.layer,
+            layerId: skinState.selectedLayerId,
             part: hit.part,
             face: hit.face,
           });
@@ -464,15 +467,16 @@ export const SkinViewport: React.FC = () => {
 
       if (!isToolSupportedIn3D(activeTool)) return;
 
-      if (!skinState.layers[skinState.activeLayer].visible) {
+      const editable = checkSelectedLayerEditable();
+      if (!editable.ok) {
         if (renderer.pickPixel(e.clientX, e.clientY, false)) {
-          const name = skinState.activeLayer === 'base' ? 'Inner Layer' : 'Outer Layer';
-          editorState.showToast(
-            `${name} is hidden — show it or select the other layer to paint in 3D`,
-          );
+          editorState.showToast(editable.reason || 'Selected layer cannot be edited');
         }
         return;
       }
+
+      const activeBuf = layerBuffers.get(skinState.selectedLayerId);
+      if (!activeBuf) return;
 
       const hit = renderer.pickPixel(e.clientX, e.clientY, true);
       if (!hit) {
@@ -494,12 +498,14 @@ export const SkinViewport: React.FC = () => {
 
       paintingRef.current = true;
       activePointerIdRef.current = e.pointerId;
-      strokeLayerRef.current = skinState.activeLayer;
+      strokeLayerIdRef.current = skinState.selectedLayerId;
       strokeToolRef.current = activeTool;
       lastHitRef.current = null;
 
       const cloneBuf = toolState.cloneSource
-        ? skinBuffers[toolState.cloneSource.layer]
+        ? (toolState.cloneSource.layerId
+            ? layerBuffers.get(toolState.cloneSource.layerId) ?? null
+            : getCompositeBuffer())
         : null;
       strokeSessionRef.current = new BrushStrokeSession({
         tool: activeTool,
@@ -509,10 +515,10 @@ export const SkinViewport: React.FC = () => {
         secondaryColorHex: toolState.secondaryColor,
         settings: toolState.settingsByTool[activeTool],
         paintCtx: {
-          buffer: skinBuffers[skinState.activeLayer],
+          buffer: activeBuf,
           format: skinState.format,
           model: skinState.model,
-          layer: skinState.activeLayer,
+          layer: skinState.activeUvRegion,
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
@@ -692,7 +698,9 @@ export const SkinViewport: React.FC = () => {
                       <span>{m.label}</span>
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>{m.title}</TooltipContent>
+                  <TooltipContent side="bottom">
+                    <TooltipLabel label={m.label} description={m.title} />
+                  </TooltipContent>
                 </Tooltip>
               );
             })}
@@ -732,8 +740,8 @@ export const SkinViewport: React.FC = () => {
                       {meta.icon}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>
-                    {meta.label} ({meta.shortcut})
+                  <TooltipContent side="bottom">
+                    <TooltipLabel label={meta.label} shortcut={meta.shortcut} />
                   </TooltipContent>
                 </Tooltip>
               );
@@ -744,29 +752,35 @@ export const SkinViewport: React.FC = () => {
         {/* 3D Contextual Brush Settings + Synchronized Color Picker */}
         <div className="flex items-center gap-1.5 shrink-0">
           <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                data-brush-settings-trigger="3d"
-                aria-label="3D tool settings"
-                aria-expanded={settingsOpen}
-                title={`Configure ${activeCap3d.label} for 3D painting`}
-                className={cn(
-                  'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
-                  settingsOpen
-                    ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
-                )}
-              >
-                <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                <span>{activeCap3d.label}</span>
-                {activeCap3d.hasSize && (
-                  <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
-                    {toolSettings3d.brushSize}px
-                  </span>
-                )}
-              </button>
-            </PopoverTrigger>
+            <Tooltip open={settingsOpen ? false : undefined}>
+              <PopoverTrigger asChild>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-brush-settings-trigger="3d"
+                    aria-label="3D tool settings"
+                    aria-expanded={settingsOpen}
+                    className={cn(
+                      'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      settingsOpen
+                        ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                    )}
+                  >
+                    <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                    <span>{activeCap3d.label}</span>
+                    {activeCap3d.hasSize && (
+                      <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
+                        {toolSettings3d.brushSize}px
+                      </span>
+                    )}
+                  </button>
+                </TooltipTrigger>
+              </PopoverTrigger>
+              <TooltipContent side="bottom">
+                <TooltipLabel label={`${activeCap3d.label} Settings`} description="Configure 3D painting options" />
+              </TooltipContent>
+            </Tooltip>
             <PopoverContent
               side="bottom"
               align="end"
@@ -862,97 +876,85 @@ export const SkinViewport: React.FC = () => {
             )}
           </div>
 
-          {/* Inner / Outer Layer Quick Target & Popover */}
+          {/* Inner / Outer UV Region Target + Active Photoshop Layer Badge */}
           <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
-            {(['base', 'outer'] as const).map((layerId) => {
-              const layer = layers[layerId];
-              const isSelected = activeLayer === layerId;
-              const short = layerId === 'base' ? 'Inner' : 'Outer';
+            {(['base', 'outer'] as const).map((regionId) => {
+              const isSelected = activeUvRegion === regionId;
+              const short = regionId === 'base' ? 'Inner UV' : 'Outer UV';
               return (
-                <div key={layerId} className="flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => setActiveLayer(layerId)}
-                    aria-pressed={isSelected}
-                    title={`Target ${layer.name} for painting`}
-                    className={cn(
-                      'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
-                      isSelected
-                        ? 'bg-[#262c36] text-[#a3e635]'
-                        : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                    )}
-                  >
-                    {short}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleLayerVisibility(layerId)}
-                    aria-label={`${layer.visible ? 'Hide' : 'Show'} ${layer.name}`}
-                    aria-pressed={layer.visible}
-                    title={`${layer.visible ? 'Hide' : 'Show'} ${layer.name}`}
-                    className={cn(
-                      'flex h-5 w-5 items-center justify-center rounded-[3px] transition-colors',
-                      layer.visible
-                        ? 'text-[#a3e635] hover:bg-[#242931]'
-                        : 'text-[#5a6270] hover:bg-[#242931] hover:text-[#98a2b1]',
-                    )}
-                  >
-                    {layer.visible ? (
-                      <Eye className="h-3 w-3" />
-                    ) : (
-                      <EyeOff className="h-3 w-3" />
-                    )}
-                  </button>
-                </div>
+                <Tooltip key={regionId}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => setActiveUvRegion(regionId)}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
+                        isSelected
+                          ? 'bg-[#262c36] text-[#a3e635]'
+                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      {short}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <TooltipLabel label={`Target ${short}`} description="Raycasting coordinate layer" />
+                  </TooltipContent>
+                </Tooltip>
               );
             })}
-
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="Layer opacity and clear settings"
-                  title="Layer opacity & management"
-                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]"
-                >
-                  <Layers className="h-3 w-3" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                side="top"
-                align="start"
-                sideOffset={8}
-                className="w-[260px] max-w-[calc(100vw-24px)] p-2.5"
-              >
-                <div className="mb-2 border-b border-[#262b34] pb-1.5 text-[11px] font-semibold text-[#e8ecf2]">
-                  Skin Layers
-                </div>
-                <LayerPanel />
-              </PopoverContent>
-            </Popover>
+            {selectedLayer && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    tabIndex={0}
+                    aria-label={`Active layer: ${selectedLayer.name}`}
+                    className={cn(
+                      'max-w-[90px] truncate px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      isolatedLayerId ? 'text-[#fbbf24]' : 'text-[#8f98a6]',
+                    )}
+                  >
+                    {isolatedLayerId ? `Solo: ${selectedLayer.name}` : selectedLayer.name}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel
+                    label={`Active Layer: ${selectedLayer.name}`}
+                    description={isolatedLayerId ? 'Isolated mode active' : undefined}
+                  />
+                </TooltipContent>
+              </Tooltip>
+            )}
           </div>
 
           {/* Individual Body Part Visibility Popover */}
           <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label="Body part visibility controls"
-                title="Show or hide individual body parts"
-                className={cn(
-                  'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
-                  visiblePartsCount < 6
-                    ? 'border-[#84cc16]/60 bg-[#20261e] text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
-                )}
-              >
-                <Users className="h-3 w-3 shrink-0" />
-                <span>Parts</span>
-                <span className="font-[var(--font-mono)] text-[9px] tabular-nums text-[#8f98a6]">
-                  {visiblePartsCount}/6
-                </span>
-              </button>
-            </PopoverTrigger>
+            <Tooltip>
+              <PopoverTrigger asChild>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Body part visibility controls"
+                    className={cn(
+                      'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      visiblePartsCount < 6
+                        ? 'border-[#84cc16]/60 bg-[#20261e] text-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                    )}
+                  >
+                    <Users className="h-3 w-3 shrink-0" />
+                    <span>Parts</span>
+                    <span className="font-[var(--font-mono)] text-[9px] tabular-nums text-[#8f98a6]">
+                      {visiblePartsCount}/6
+                    </span>
+                  </button>
+                </TooltipTrigger>
+              </PopoverTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel label="Body Part Visibility" description="Show or hide individual parts" />
+              </TooltipContent>
+            </Tooltip>
             <PopoverContent
               side="top"
               align="center"
@@ -991,19 +993,25 @@ export const SkinViewport: React.FC = () => {
           </Tooltip>
 
           <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label="3D view, lighting, and camera settings"
-                title="Lighting, background, floor guides, and camera angles"
-                className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:text-[#e8ecf2] whitespace-nowrap"
-              >
-                <span>View</span>
-                <span className="font-[var(--font-mono)] text-[9px] text-[#a3e635]">
-                  {LIGHTING_SHORT_LABEL[lighting.preset]}
-                </span>
-              </button>
-            </PopoverTrigger>
+            <Tooltip>
+              <PopoverTrigger asChild>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="3D view, lighting, and camera settings"
+                    className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:text-[#e8ecf2] whitespace-nowrap"
+                  >
+                    <span>View</span>
+                    <span className="font-[var(--font-mono)] text-[9px] text-[#a3e635]">
+                      {LIGHTING_SHORT_LABEL[lighting.preset]}
+                    </span>
+                  </button>
+                </TooltipTrigger>
+              </PopoverTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel label="3D View & Lighting" description="Lighting, background, guides & camera" />
+              </TooltipContent>
+            </Tooltip>
             <PopoverContent
               side="top"
               align="end"

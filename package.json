@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "kusumara-skin-studio",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "homepage": "https://frostii-dev.github.io/KusumaraSkinStudio/",
   "scripts": {
@@ -29,6 +29,7 @@
     "clsx": "^2.1.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "fflate": "^0.8.4",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

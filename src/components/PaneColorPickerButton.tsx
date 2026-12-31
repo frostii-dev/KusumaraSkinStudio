@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowLeftRight } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { ColorPicker } from './ColorPicker';
 import { useToolStore } from '../stores/toolStore';
 import type { WorkspacePaneId } from '../types/skin';
@@ -31,37 +31,46 @@ export const PaneColorPickerButton: React.FC<PaneColorPickerButtonProps> = ({
       data-pane-color-controls={pane}
     >
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            data-color-picker-trigger={pane}
-            aria-label={`Open ${pane.toUpperCase()} color picker (${primaryColor.toUpperCase()})`}
-            aria-expanded={open}
-            title={`Foreground Color: ${primaryColor.toUpperCase()} / Background: ${secondaryColor.toUpperCase()}`}
-            className={cn(
-              'flex h-6 items-center gap-1.5 rounded-[4px] border px-1.5 transition-colors whitespace-nowrap shrink-0',
-              open
-                ? 'border-[#84cc16]/70 bg-[#20261e]'
-                : 'border-[#2b303a] bg-[#121417] hover:border-[#3e4654]',
-            )}
-          >
-            <span className="relative h-3.5 w-4 shrink-0" aria-hidden="true">
-              <span
-                className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-[2px] border border-[#4a5361]"
-                style={{ backgroundColor: secondaryColor }}
-              />
-              <span
-                className="absolute left-0 top-0 h-2.5 w-2.5 rounded-[2px] border border-[#e8ecf2]/85 shadow-sm"
-                style={{ backgroundColor: primaryColor }}
-              />
-            </span>
-            {!compact && (
-              <span className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#c5ccd7]">
-                {primaryColor}
-              </span>
-            )}
-          </button>
-        </PopoverTrigger>
+        <Tooltip open={open ? false : undefined}>
+          <PopoverTrigger asChild>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-color-picker-trigger={pane}
+                aria-label={`Open ${pane.toUpperCase()} color picker (${primaryColor.toUpperCase()})`}
+                aria-expanded={open}
+                className={cn(
+                  'flex h-6 items-center gap-1.5 rounded-[4px] border px-1.5 transition-colors whitespace-nowrap shrink-0',
+                  open
+                    ? 'border-[#84cc16]/70 bg-[#20261e]'
+                    : 'border-[#2b303a] bg-[#121417] hover:border-[#3e4654]',
+                )}
+              >
+                <span className="relative h-3.5 w-4 shrink-0" aria-hidden="true">
+                  <span
+                    className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-[2px] border border-[#4a5361]"
+                    style={{ backgroundColor: secondaryColor }}
+                  />
+                  <span
+                    className="absolute left-0 top-0 h-2.5 w-2.5 rounded-[2px] border border-[#e8ecf2]/85 shadow-sm"
+                    style={{ backgroundColor: primaryColor }}
+                  />
+                </span>
+                {!compact && (
+                  <span className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#c5ccd7]">
+                    {primaryColor}
+                  </span>
+                )}
+              </button>
+            </TooltipTrigger>
+          </PopoverTrigger>
+          <TooltipContent side={side === 'top' ? 'top' : 'bottom'}>
+            <TooltipLabel
+              label={`FG ${primaryColor.toUpperCase()}`}
+              description={`BG ${secondaryColor.toUpperCase()} — Click to open color picker`}
+            />
+          </TooltipContent>
+        </Tooltip>
         <PopoverContent
           side={side}
           align={align}

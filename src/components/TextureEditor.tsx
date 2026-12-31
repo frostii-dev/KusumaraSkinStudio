@@ -4,8 +4,6 @@ import {
   Brush,
   CopyPlus,
   Eraser,
-  Eye,
-  EyeOff,
   Fingerprint,
   Frame,
   Grid2x2,
@@ -36,6 +34,10 @@ import {
   PART_ACCENT_COLORS,
 } from '../engine/SkinUV';
 import {
+  buildDeduplicatedUVBoundarySegments,
+  projectUVSegmentToScreenBar,
+} from '../engine/uvOverlay';
+import {
   applyPixelsToBuffer,
   expandWithSymmetry,
   floodFillBuffer,
@@ -57,12 +59,17 @@ import {
   computeFitZoom2D,
   type Tool2DActionItem,
 } from '../engine/workspaceTools';
-import { skinBuffers, useSkinStore } from '../stores/skinStore';
+import {
+  checkSelectedLayerEditable,
+  getCompositeBuffer,
+  layerBuffers,
+  useSkinStore,
+} from '../stores/skinStore';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { BodyPartId, PixelChange, SelectionRect, ToolId } from '../types/skin';
 import { cn } from '../lib/utils';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { PaneColorPickerButton } from './PaneColorPickerButton';
 import { BrushSettingsPanel } from './BrushSettingsPanel';
@@ -145,10 +152,14 @@ function getTool2DIcon(key: string): React.ReactNode {
 export const TextureEditor: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dpr, setDpr] = useState(() =>
+    typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+  );
   const [hoverPx, setHoverPx] = useState<{ x: number; y: number } | null>(null);
   const [shapePreview, setShapePreview] = useState<{
     x0: number;
@@ -171,11 +182,14 @@ export const TextureEditor: React.FC = () => {
 
   const model = useSkinStore((s) => s.model);
   const format = useSkinStore((s) => s.format);
-  const activeLayer = useSkinStore((s) => s.activeLayer);
+  const activeUvRegion = useSkinStore((s) => s.activeUvRegion);
+  const selectedLayerId = useSkinStore((s) => s.selectedLayerId);
+  const isolatedLayerId = useSkinStore((s) => s.isolatedLayerId);
   const layers = useSkinStore((s) => s.layers);
   const textureVersion = useSkinStore((s) => s.textureVersion);
-  const setActiveLayer = useSkinStore((s) => s.setActiveLayer);
-  const toggleLayerVisibility = useSkinStore((s) => s.toggleLayerVisibility);
+  const setActiveUvRegion = useSkinStore((s) => s.setActiveUvRegion);
+
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
 
   const activeTool2d = useToolStore((s) => s.activeTool2d);
   const primaryColor = useToolStore((s) => s.primaryColor);
@@ -226,6 +240,24 @@ export const TextureEditor: React.FC = () => {
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+    };
+  }, []);
+
+  // Track live devicePixelRatio changes (browser zoom / moving between displays)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let mql: MediaQueryList | null = null;
+    const syncDpr = () => {
+      setDpr(window.devicePixelRatio || 1);
+      mql?.removeEventListener('change', syncDpr);
+      mql = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mql.addEventListener('change', syncDpr);
+    };
+    syncDpr();
+    window.addEventListener('resize', syncDpr);
+    return () => {
+      mql?.removeEventListener('change', syncDpr);
+      window.removeEventListener('resize', syncDpr);
     };
   }, []);
 
@@ -282,44 +314,35 @@ export const TextureEditor: React.FC = () => {
       ctx.restore();
     };
 
-    // Draw inactive layer gently faded so active layer stands out clearly
-    const baseOp = layers.base.visible
-      ? layers.base.opacity * (activeLayer === 'outer' ? 0.35 : 1)
-      : 0;
-    const outerOp = layers.outer.visible
-      ? layers.outer.opacity * (activeLayer === 'base' ? 0.35 : 1)
-      : 0;
-
-    drawLayerBuffer(skinBuffers.base, baseOp);
-    drawLayerBuffer(skinBuffers.outer, outerOp);
+    // Render cached full composited stack (respecting visibility, opacity, blend modes, and Isolated Layer Mode)
+    const compositeBuf = getCompositeBuffer();
+    drawLayerBuffer(compositeBuf, 1);
 
     // UV regions & body-part highlight
-    const activeRects = getSkinUVRects(model, format, activeLayer);
+    const activeRects = getSkinUVRects(model, format, activeUvRegion);
     if (activeBodyPart) {
       ctx.save();
       ctx.fillStyle = 'rgba(10, 12, 16, 0.62)';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.restore();
-      if (layers[activeLayer].visible && layers[activeLayer].opacity > 0) {
-        for (const r of activeRects) {
-          if (r.part !== activeBodyPart) continue;
-          offCtx.clearRect(0, 0, w, h);
-          offCtx.putImageData(new ImageData(new Uint8ClampedArray(skinBuffers[activeLayer]), w, h), 0, 0);
-          ctx.save();
-          ctx.globalAlpha = layers[activeLayer].opacity;
-          ctx.drawImage(
-            off,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            r.x * zoom,
-            r.y * zoom,
-            r.w * zoom,
-            r.h * zoom,
-          );
-          ctx.restore();
-        }
+      for (const r of activeRects) {
+        if (r.part !== activeBodyPart) continue;
+        offCtx.clearRect(0, 0, w, h);
+        offCtx.putImageData(new ImageData(new Uint8ClampedArray(compositeBuf), w, h), 0, 0);
+        ctx.save();
+        ctx.globalAlpha = 1;
+        ctx.drawImage(
+          off,
+          r.x,
+          r.y,
+          r.w,
+          r.h,
+          r.x * zoom,
+          r.y * zoom,
+          r.w * zoom,
+          r.h * zoom,
+        );
+        ctx.restore();
       }
     }
 
@@ -378,7 +401,7 @@ export const TextureEditor: React.FC = () => {
       const previewCtx = {
         format,
         model,
-        layer: activeLayer,
+        layer: activeUvRegion,
         mirror,
         selection,
         bodyPartRestriction: activeBodyPart,
@@ -393,183 +416,259 @@ export const TextureEditor: React.FC = () => {
       ctx.restore();
     }
 
-    // Live freehand lasso trace
-    if (lassoPreview && lassoPreview.length > 1) {
-      ctx.save();
-      ctx.strokeStyle = '#a3e635';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo((lassoPreview[0].x + 0.5) * zoom, (lassoPreview[0].y + 0.5) * zoom);
-      for (let i = 1; i < lassoPreview.length; i++) {
-        ctx.lineTo((lassoPreview[i].x + 0.5) * zoom, (lassoPreview[i].y + 0.5) * zoom);
+    // Crisp HiDPI screen-space overlay canvas (exact 1 CSS px UV boundaries, grid, marquee, labels, cursor)
+    const overlay = overlayCanvasRef.current;
+    if (overlay) {
+      const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+      const backingW = Math.max(1, Math.round(canvasW * safeDpr));
+      const backingH = Math.max(1, Math.round(canvasH * safeDpr));
+      if (overlay.width !== backingW || overlay.height !== backingH) {
+        overlay.width = backingW;
+        overlay.height = backingH;
       }
-      ctx.closePath();
-      ctx.stroke();
-      ctx.restore();
-    }
+      const octx = overlay.getContext('2d');
+      if (octx) {
+        octx.setTransform(1, 0, 0, 1, 0, 0);
+        octx.clearRect(0, 0, backingW, backingH);
+        octx.imageSmoothingEnabled = true;
 
-    // Pixel grid lines
-    if (showPixelGrid && zoom >= 4) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let x = 0; x <= w; x++) {
-        const gx = x * zoom + 0.5;
-        ctx.moveTo(gx, 0);
-        ctx.lineTo(gx, canvas.height);
-      }
-      for (let y = 0; y <= h; y++) {
-        const gy = y * zoom + 0.5;
-        ctx.moveTo(0, gy);
-        ctx.lineTo(canvas.width, gy);
-      }
-      ctx.stroke();
-      ctx.restore();
-    }
+        const cssPx = Math.max(1, Math.round(safeDpr));
+        const scale = zoom * safeDpr;
 
-    // UV region outlines & labels for active layer
-    if (showRegionOutlines || showRegionLabels) {
-      ctx.save();
-      for (const r of activeRects) {
-        const isPart = activeBodyPart === r.part;
-        const stroke = PART_ACCENT_COLORS[r.part];
-        if (showRegionOutlines) {
-          ctx.strokeStyle = isPart ? '#a3e635' : `${stroke}88`;
-          ctx.lineWidth = isPart ? 1.5 : 1;
-          ctx.strokeRect(
-            r.x * zoom + 0.5,
-            r.y * zoom + 0.5,
-            r.w * zoom - 1,
-            r.h * zoom - 1,
-          );
-        }
-        if (showRegionLabels && zoom >= 5) {
-          ctx.font = `600 ${Math.max(8, Math.min(11, zoom + 1))}px sans-serif`;
-          ctx.fillStyle = 'rgba(12, 14, 18, 0.78)';
-          const short = r.face[0].toUpperCase();
-          ctx.fillRect(r.x * zoom + 2, r.y * zoom + 2, 12, 12);
-          ctx.fillStyle = '#e8ecf2';
-          ctx.textBaseline = 'top';
-          ctx.fillText(short, r.x * zoom + 4, r.y * zoom + 3);
-        }
-      }
-      ctx.restore();
-    }
-
-    // Selection marquee (arbitrary pixel mask OR crisp rectangle)
-    if (selection) {
-      ctx.save();
-      ctx.strokeStyle = '#a3e635';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 3]);
-      if (selection.mask) {
-        const mask = selection.mask;
-        ctx.fillStyle = 'rgba(163, 230, 53, 0.1)';
-        ctx.beginPath();
-        for (let y = selection.y; y < selection.y + selection.h; y++) {
-          for (let x = selection.x; x < selection.x + selection.w; x++) {
-            if (mask[y * SKIN_WIDTH + x] !== 1) continue;
-            ctx.fillRect(x * zoom, y * zoom, zoom, zoom);
-            const left = x > 0 && mask[y * SKIN_WIDTH + (x - 1)] === 1;
-            const right = x + 1 < SKIN_WIDTH && mask[y * SKIN_WIDTH + (x + 1)] === 1;
-            const top = y > 0 && mask[(y - 1) * SKIN_WIDTH + x] === 1;
-            const bottom = y + 1 < h && mask[(y + 1) * SKIN_WIDTH + x] === 1;
-            if (!left) {
-              ctx.moveTo(x * zoom + 0.5, y * zoom);
-              ctx.lineTo(x * zoom + 0.5, (y + 1) * zoom);
-            }
-            if (!right) {
-              ctx.moveTo((x + 1) * zoom - 0.5, y * zoom);
-              ctx.lineTo((x + 1) * zoom - 0.5, (y + 1) * zoom);
-            }
-            if (!top) {
-              ctx.moveTo(x * zoom, y * zoom + 0.5);
-              ctx.lineTo((x + 1) * zoom, y * zoom + 0.5);
-            }
-            if (!bottom) {
-              ctx.moveTo(x * zoom, (y + 1) * zoom - 0.5);
-              ctx.lineTo((x + 1) * zoom, (y + 1) * zoom - 0.5);
-            }
+        // 1px screen-space pixel grid (only when zoomed in enough to read individual texels)
+        if (showPixelGrid && zoom >= 4) {
+          octx.save();
+          octx.fillStyle = 'rgba(255, 255, 255, 0.065)';
+          for (let x = 0; x <= w; x++) {
+            const gx = Math.max(0, Math.min(backingW - 1, Math.round(x * scale)));
+            octx.fillRect(gx, 0, 1, backingH);
           }
+          for (let y = 0; y <= h; y++) {
+            const gy = Math.max(0, Math.min(backingH - 1, Math.round(y * scale)));
+            octx.fillRect(0, gy, backingW, 1);
+          }
+          octx.restore();
         }
-        ctx.stroke();
-      } else {
-        ctx.strokeRect(
-          selection.x * zoom + 0.5,
-          selection.y * zoom + 0.5,
-          selection.w * zoom - 1,
-          selection.h * zoom - 1,
-        );
-      }
-      ctx.restore();
-    }
 
-    // Clone source crosshair indicator
-    if (cloneSource && (activeTool2d === 'clone' || clonePickingPane === '2d')) {
-      const cx = (cloneSource.x + 0.5) * zoom;
-      const cy = (cloneSource.y + 0.5) * zoom;
-      const r = Math.max(4, zoom * 0.55);
-      ctx.save();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.moveTo(cx - r - 3, cy);
-      ctx.lineTo(cx + r + 3, cy);
-      ctx.moveTo(cx, cy - r - 3);
-      ctx.lineTo(cx, cy + r + 3);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Hover affected-area & pattern preview (hidden while Pan mode active)
-    if (hoverPx && !draggingModeRef.current && mode2d !== 'pan') {
-      const previewPixels = getBrushPreviewPixels(
-        activeTool2d,
-        hoverPx.x,
-        hoverPx.y,
-        toolSettings2d,
-        {
-          format,
-          model,
-          layer: activeLayer,
-          mirror,
-          selection,
-          bodyPartRestriction: activeBodyPart,
-        },
-      );
-
-      ctx.save();
-      const accent =
-        activeTool2d === 'clone' || clonePickingPane === '2d'
-          ? '#38bdf8'
-          : activeTool2d === 'eraser'
-            ? '#f87171'
-            : activeTool2d === 'shading'
-              ? '#fbbf24'
-              : activeTool2d === 'blend' || activeTool2d === 'smudge'
-                ? '#60a5fa'
-                : '#a3e635';
-
-      for (const p of previewPixels) {
-        if (activeTool2d === 'texture' || activeTool2d === 'dither' || activeTool2d === 'blend') {
-          ctx.fillStyle = p.weight > 0.7 ? `${accent}44` : `${accent}20`;
-          ctx.fillRect(p.x * zoom, p.y * zoom, zoom, zoom);
+        // Exact 1 CSS pixel deduplicated UV region boundary lines (never disappear or double-thicken)
+        if (showRegionOutlines) {
+          const segments = buildDeduplicatedUVBoundarySegments(
+            activeRects,
+            PART_ACCENT_COLORS,
+            activeBodyPart,
+          );
+          octx.save();
+          for (const seg of segments) {
+            const bar = projectUVSegmentToScreenBar(seg, zoom, safeDpr, canvasW, canvasH);
+            octx.fillStyle = bar.color;
+            octx.fillRect(bar.x, bar.y, bar.w, bar.h);
+          }
+          octx.restore();
         }
-        ctx.strokeStyle = p.x === hoverPx.x && p.y === hoverPx.y ? accent : `${accent}99`;
-        ctx.lineWidth = p.x === hoverPx.x && p.y === hoverPx.y ? 1.5 : 1;
-        ctx.strokeRect(p.x * zoom + 0.5, p.y * zoom + 0.5, zoom - 1, zoom - 1);
+
+        // Readable crisp UV region labels
+        if (showRegionLabels && zoom >= 5) {
+          octx.save();
+          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+          octx.font = `600 ${Math.max(8, Math.min(11, zoom + 1))}px sans-serif`;
+          octx.textBaseline = 'top';
+          for (const r of activeRects) {
+            const short = r.face[0].toUpperCase();
+            octx.fillStyle = 'rgba(12, 14, 18, 0.8)';
+            octx.fillRect(r.x * zoom + 2, r.y * zoom + 2, 12, 12);
+            octx.fillStyle = '#e8ecf2';
+            octx.fillText(short, r.x * zoom + 4, r.y * zoom + 3);
+          }
+          octx.restore();
+        }
+
+        // Live gradient guide line
+        if (shapePreview && activeTool2d === 'gradient') {
+          octx.save();
+          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+          const gx0 = (shapePreview.x0 + 0.5) * zoom;
+          const gy0 = (shapePreview.y0 + 0.5) * zoom;
+          const gx1 = (shapePreview.x1 + 0.5) * zoom;
+          const gy1 = (shapePreview.y1 + 0.5) * zoom;
+          octx.strokeStyle = '#f8fafc';
+          octx.lineWidth = 1.5;
+          octx.beginPath();
+          octx.moveTo(gx0, gy0);
+          octx.lineTo(gx1, gy1);
+          octx.stroke();
+
+          if (toolSettings2d.gradientType === 'radial') {
+            const rad = Math.hypot(gx1 - gx0, gy1 - gy0);
+            octx.setLineDash([4, 3]);
+            octx.strokeStyle = '#a3e635';
+            octx.beginPath();
+            octx.arc(gx0, gy0, rad, 0, Math.PI * 2);
+            octx.stroke();
+            octx.setLineDash([]);
+          }
+
+          octx.fillStyle = primaryColor;
+          octx.beginPath();
+          octx.arc(gx0, gy0, 4, 0, Math.PI * 2);
+          octx.fill();
+          octx.stroke();
+
+          octx.fillStyle =
+            toolSettings2d.gradientColorMode === 'fgToTransparent' ? 'transparent' : secondaryColor;
+          octx.beginPath();
+          octx.arc(gx1, gy1, 4, 0, Math.PI * 2);
+          octx.fill();
+          octx.stroke();
+          octx.restore();
+        }
+
+        // Live freehand lasso trace
+        if (lassoPreview && lassoPreview.length > 1) {
+          octx.save();
+          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+          octx.strokeStyle = '#a3e635';
+          octx.lineWidth = 1.5;
+          octx.setLineDash([4, 3]);
+          octx.beginPath();
+          octx.moveTo((lassoPreview[0].x + 0.5) * zoom, (lassoPreview[0].y + 0.5) * zoom);
+          for (let i = 1; i < lassoPreview.length; i++) {
+            octx.lineTo((lassoPreview[i].x + 0.5) * zoom, (lassoPreview[i].y + 0.5) * zoom);
+          }
+          octx.closePath();
+          octx.stroke();
+          octx.restore();
+        }
+
+        // Selection marquee (arbitrary pixel mask OR crisp rectangle)
+        if (selection) {
+          octx.save();
+          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+          octx.strokeStyle = '#a3e635';
+          octx.lineWidth = 1.5;
+          octx.setLineDash([4, 3]);
+          if (selection.mask) {
+            const mask = selection.mask;
+            octx.fillStyle = 'rgba(163, 230, 53, 0.1)';
+            octx.beginPath();
+            for (let y = selection.y; y < selection.y + selection.h; y++) {
+              for (let x = selection.x; x < selection.x + selection.w; x++) {
+                if (mask[y * SKIN_WIDTH + x] !== 1) continue;
+                octx.fillRect(x * zoom, y * zoom, zoom, zoom);
+                const left = x > 0 && mask[y * SKIN_WIDTH + (x - 1)] === 1;
+                const right = x + 1 < SKIN_WIDTH && mask[y * SKIN_WIDTH + (x + 1)] === 1;
+                const top = y > 0 && mask[(y - 1) * SKIN_WIDTH + x] === 1;
+                const bottom = y + 1 < h && mask[(y + 1) * SKIN_WIDTH + x] === 1;
+                if (!left) {
+                  octx.moveTo(x * zoom + 0.5, y * zoom);
+                  octx.lineTo(x * zoom + 0.5, (y + 1) * zoom);
+                }
+                if (!right) {
+                  octx.moveTo((x + 1) * zoom - 0.5, y * zoom);
+                  octx.lineTo((x + 1) * zoom - 0.5, (y + 1) * zoom);
+                }
+                if (!top) {
+                  octx.moveTo(x * zoom, y * zoom + 0.5);
+                  octx.lineTo((x + 1) * zoom, y * zoom + 0.5);
+                }
+                if (!bottom) {
+                  octx.moveTo(x * zoom, (y + 1) * zoom - 0.5);
+                  octx.lineTo((x + 1) * zoom, (y + 1) * zoom - 0.5);
+                }
+              }
+            }
+            octx.stroke();
+          } else {
+            octx.strokeRect(
+              selection.x * zoom + 0.5,
+              selection.y * zoom + 0.5,
+              Math.max(1, selection.w * zoom - 1),
+              Math.max(1, selection.h * zoom - 1),
+            );
+          }
+          octx.restore();
+        }
+
+        // Clone source crosshair indicator
+        if (cloneSource && (activeTool2d === 'clone' || clonePickingPane === '2d')) {
+          const cx = (cloneSource.x + 0.5) * zoom;
+          const cy = (cloneSource.y + 0.5) * zoom;
+          const r = Math.max(4, zoom * 0.55);
+          octx.save();
+          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+          octx.strokeStyle = '#38bdf8';
+          octx.lineWidth = 1.5;
+          octx.beginPath();
+          octx.arc(cx, cy, r, 0, Math.PI * 2);
+          octx.moveTo(cx - r - 3, cy);
+          octx.lineTo(cx + r + 3, cy);
+          octx.moveTo(cx, cy - r - 3);
+          octx.lineTo(cx, cy + r + 3);
+          octx.stroke();
+          octx.restore();
+        }
+
+        // Hover affected-area & pattern preview (hidden while Pan mode active)
+        if (hoverPx && !draggingModeRef.current && mode2d !== 'pan') {
+          const previewPixels = getBrushPreviewPixels(
+            activeTool2d,
+            hoverPx.x,
+            hoverPx.y,
+            toolSettings2d,
+            {
+              format,
+              model,
+              layer: activeUvRegion,
+              mirror,
+              selection,
+              bodyPartRestriction: activeBodyPart,
+            },
+          );
+
+          const accent =
+            activeTool2d === 'clone' || clonePickingPane === '2d'
+              ? '#38bdf8'
+              : activeTool2d === 'eraser'
+                ? '#f87171'
+                : activeTool2d === 'shading'
+                  ? '#fbbf24'
+                  : activeTool2d === 'blend' || activeTool2d === 'smudge'
+                    ? '#60a5fa'
+                    : '#a3e635';
+
+          octx.save();
+          for (const p of previewPixels) {
+            const x0 = Math.round(p.x * scale);
+            const y0 = Math.round(p.y * scale);
+            const x1 = Math.round((p.x + 1) * scale);
+            const y1 = Math.round((p.y + 1) * scale);
+            const pw = Math.max(1, x1 - x0);
+            const ph = Math.max(1, y1 - y0);
+            if (activeTool2d === 'texture' || activeTool2d === 'dither' || activeTool2d === 'blend') {
+              octx.fillStyle = p.weight > 0.7 ? `${accent}44` : `${accent}20`;
+              octx.fillRect(x0, y0, pw, ph);
+            }
+            const strokeW = p.x === hoverPx.x && p.y === hoverPx.y ? cssPx : 1;
+            octx.fillStyle = p.x === hoverPx.x && p.y === hoverPx.y ? accent : `${accent}aa`;
+            octx.fillRect(x0, y0, pw, strokeW);
+            octx.fillRect(x0, y0 + ph - strokeW, pw, strokeW);
+            octx.fillRect(x0, y0, strokeW, ph);
+            octx.fillRect(x0 + pw - strokeW, y0, strokeW, ph);
+          }
+          octx.restore();
+        }
       }
-      ctx.restore();
     }
   }, [
     format,
     model,
-    activeLayer,
+    activeUvRegion,
+    selectedLayerId,
+    isolatedLayerId,
     layers,
     zoom,
+    dpr,
+    canvasW,
+    canvasH,
     mode2d,
     showPixelGrid,
     showRegionOutlines,
@@ -652,17 +751,19 @@ export const TextureEditor: React.FC = () => {
     const editorState = useEditorStore.getState();
     const activeTool = toolState.activeTool2d;
     const currentSettings = toolState.settingsByTool[activeTool];
-    const targetLayer = skinState.activeLayer;
-    const buffer = skinBuffers[targetLayer];
+    const targetLayerId = skinState.selectedLayerId;
+    const uvRegion = skinState.activeUvRegion;
+    const activeBuffer = layerBuffers.get(targetLayerId);
     const color = hexToRgba(toolState.primaryColor, 255);
 
     // Clone source sampling via Alt+Click or active 2D Pick Source mode
     if (activeTool === 'clone' && (e.altKey || toolState.clonePickingPane === '2d')) {
-      const uv = findUVRectAt(pt.x, pt.y, skinState.model, skinState.format, targetLayer);
+      const uv = findUVRectAt(pt.x, pt.y, skinState.model, skinState.format, uvRegion);
       toolState.setCloneSource({
         x: pt.x,
         y: pt.y,
-        layer: targetLayer,
+        layer: uvRegion,
+        layerId: targetLayerId,
         part: uv?.part,
         face: uv?.face,
       });
@@ -672,7 +773,7 @@ export const TextureEditor: React.FC = () => {
     }
 
     if (activeTool === 'eyedropper' || e.altKey) {
-      const sample = getPixel(buffer, skinState.format, pt.x, pt.y);
+      const sample = getPixel(getCompositeBuffer(), skinState.format, pt.x, pt.y);
       if (sample.a > 0) {
         const hex = rgbToHex(sample.r, sample.g, sample.b);
         toolState.setPrimaryColor(hex, true);
@@ -680,6 +781,18 @@ export const TextureEditor: React.FC = () => {
       }
       return;
     }
+
+    // Selection creation is non-destructive and always allowed
+    if (activeTool !== 'select') {
+      const editable = checkSelectedLayerEditable();
+      if (!editable.ok) {
+        editorState.showToast(editable.reason || 'Selected layer cannot be edited');
+        return;
+      }
+      if (!activeBuffer) return;
+    }
+
+    const buffer = activeBuffer!;
 
     if (activeTool === 'bucket') {
       const changes = floodFillBuffer(
@@ -692,15 +805,15 @@ export const TextureEditor: React.FC = () => {
           buffer,
           format: skinState.format,
           model: skinState.model,
-          layer: targetLayer,
+          layer: uvRegion,
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
         },
       );
       if (changes.length > 0) {
-        skinState.commitHistory('Bucket Fill', targetLayer, changes);
-        skinState.bumpTextureVersion();
+        skinState.commitHistory('Bucket Fill', targetLayerId, changes);
+        skinState.bumpTexture();
         toolState.addRecentColor(toolState.primaryColor);
       }
       return;
@@ -767,7 +880,9 @@ export const TextureEditor: React.FC = () => {
     lastPxRef.current = pt;
 
     const cloneBuf = toolState.cloneSource
-      ? skinBuffers[toolState.cloneSource.layer]
+      ? (toolState.cloneSource.layerId
+          ? layerBuffers.get(toolState.cloneSource.layerId) ?? null
+          : getCompositeBuffer())
       : null;
 
     const session = new BrushStrokeSession({
@@ -781,7 +896,7 @@ export const TextureEditor: React.FC = () => {
         buffer,
         format: skinState.format,
         model: skinState.model,
-        layer: targetLayer,
+        layer: uvRegion,
         mirror: toolState.mirror,
         selection: toolState.selection,
         bodyPartRestriction: editorState.activeBodyPart,
@@ -793,8 +908,8 @@ export const TextureEditor: React.FC = () => {
     strokeSessionRef.current = session;
 
     if (session.step([pt])) {
+      skinState.bumpTexture();
       drawEditor();
-      skinState.bumpTextureVersion();
     }
   };
 
@@ -855,11 +970,13 @@ export const TextureEditor: React.FC = () => {
     }
 
     if (draggingModeRef.current === 'move' && moveSnapshotRef.current) {
+      const targetBuf = layerBuffers.get(skinState.selectedLayerId);
+      if (!targetBuf) return;
       const dx = pt.x - shapeStartRef.current.x;
       const dy = pt.y - shapeStartRef.current.y;
       translateRegion(
         moveSnapshotRef.current,
-        skinBuffers[skinState.activeLayer],
+        targetBuf,
         skinState.format,
         moveStartSelectionRef.current,
         dx,
@@ -872,8 +989,8 @@ export const TextureEditor: React.FC = () => {
           y: Math.max(0, Math.min(getSkinHeight(skinState.format) - moveStartSelectionRef.current.h, moveStartSelectionRef.current.y + dy)),
         });
       }
+      skinState.bumpTexture();
       drawEditor();
-      skinState.bumpTextureVersion();
       return;
     }
 
@@ -884,8 +1001,8 @@ export const TextureEditor: React.FC = () => {
       const stepPts = seg.length > 1 ? seg.slice(1) : seg;
       lastPxRef.current = pt;
       if (strokeSessionRef.current.step(stepPts)) {
+        skinState.bumpTexture();
         drawEditor();
-        skinState.bumpTextureVersion();
       }
     }
   };
@@ -899,6 +1016,10 @@ export const TextureEditor: React.FC = () => {
     const activeTool = toolState.activeTool2d;
     const currentSettings = toolState.settingsByTool[activeTool];
 
+    const activeLayerId = skinState.selectedLayerId;
+    const activeBuffer = layerBuffers.get(activeLayerId);
+    const uvRegion = skinState.activeUvRegion;
+
     if (mode === 'paint') {
       const session = strokeSessionRef.current;
       strokeSessionRef.current = null;
@@ -910,10 +1031,10 @@ export const TextureEditor: React.FC = () => {
           const cap = TOOL_CAPABILITIES[activeTool];
           skinState.commitHistory(
             `${cap?.label ?? 'Brush'} Stroke`,
-            skinState.activeLayer,
+            activeLayerId,
             changes,
           );
-          skinState.bumpTextureVersion();
+          skinState.bumpTexture();
           if (
             activeTool !== 'eraser' &&
             activeTool !== 'blend' &&
@@ -940,7 +1061,7 @@ export const TextureEditor: React.FC = () => {
       freehandPointsRef.current = [];
       selectBeforeRef.current = null;
       setLassoPreview(null);
-    } else if (mode === 'gradient' && shapePreview) {
+    } else if (mode === 'gradient' && shapePreview && activeBuffer) {
       const changes = runGradientBrushCommit(
         shapePreview.x0,
         shapePreview.y0,
@@ -950,10 +1071,10 @@ export const TextureEditor: React.FC = () => {
         toolState.secondaryColor,
         currentSettings,
         {
-          buffer: skinBuffers[skinState.activeLayer],
+          buffer: activeBuffer,
           format: skinState.format,
           model: skinState.model,
-          layer: skinState.activeLayer,
+          layer: uvRegion,
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
@@ -961,11 +1082,11 @@ export const TextureEditor: React.FC = () => {
       );
       setShapePreview(null);
       if (changes.length > 0) {
-        skinState.commitHistory('Gradient Fill', skinState.activeLayer, changes);
-        skinState.bumpTextureVersion();
+        skinState.commitHistory('Gradient Fill', activeLayerId, changes);
+        skinState.bumpTexture();
         toolState.addRecentColor(toolState.primaryColor);
       }
-    } else if (mode === 'shape' && shapePreview) {
+    } else if (mode === 'shape' && shapePreview && activeBuffer) {
       const pts =
         activeTool === 'line'
           ? getLinePixels(shapePreview.x0, shapePreview.y0, shapePreview.x1, shapePreview.y1)
@@ -977,10 +1098,10 @@ export const TextureEditor: React.FC = () => {
               currentSettings.rectFilled,
             );
       const ctx = {
-        buffer: skinBuffers[skinState.activeLayer],
+        buffer: activeBuffer,
         format: skinState.format,
         model: skinState.model,
-        layer: skinState.activeLayer,
+        layer: uvRegion,
         mirror: toolState.mirror,
         selection: toolState.selection,
         bodyPartRestriction: editorState.activeBodyPart,
@@ -997,23 +1118,22 @@ export const TextureEditor: React.FC = () => {
       if (changes.length > 0) {
         skinState.commitHistory(
           activeTool === 'line' ? 'Draw Line' : 'Draw Rectangle',
-          skinState.activeLayer,
+          activeLayerId,
           changes,
         );
-        skinState.bumpTextureVersion();
+        skinState.bumpTexture();
         toolState.addRecentColor(toolState.primaryColor);
       }
-    } else if (mode === 'move' && moveSnapshotRef.current) {
-      const buf = skinBuffers[skinState.activeLayer];
+    } else if (mode === 'move' && moveSnapshotRef.current && activeBuffer) {
       const snap = moveSnapshotRef.current;
       const realChanges: PixelChange[] = [];
-      for (let idx = 0; idx < buf.length / 4; idx++) {
+      for (let idx = 0; idx < activeBuffer.length / 4; idx++) {
         const i = idx * 4;
         if (
-          snap[i] !== buf[i] ||
-          snap[i + 1] !== buf[i + 1] ||
-          snap[i + 2] !== buf[i + 2] ||
-          snap[i + 3] !== buf[i + 3]
+          snap[i] !== activeBuffer[i] ||
+          snap[i + 1] !== activeBuffer[i + 1] ||
+          snap[i + 2] !== activeBuffer[i + 2] ||
+          snap[i + 3] !== activeBuffer[i + 3]
         ) {
           realChanges.push({
             index: idx,
@@ -1021,17 +1141,17 @@ export const TextureEditor: React.FC = () => {
             oldG: snap[i + 1],
             oldB: snap[i + 2],
             oldA: snap[i + 3],
-            newR: buf[i],
-            newG: buf[i + 1],
-            newB: buf[i + 2],
-            newA: buf[i + 3],
+            newR: activeBuffer[i],
+            newG: activeBuffer[i + 1],
+            newB: activeBuffer[i + 2],
+            newA: activeBuffer[i + 3],
           });
         }
       }
       moveSnapshotRef.current = null;
       moveStartSelectionRef.current = null;
       if (realChanges.length > 0) {
-        skinState.commitHistory('Move Pixels', skinState.activeLayer, realChanges);
+        skinState.commitHistory('Move Pixels', activeLayerId, realChanges);
       }
     }
   };
@@ -1102,8 +1222,8 @@ export const TextureEditor: React.FC = () => {
                           {getTool2DIcon(item.key)}
                         </button>
                       </TooltipTrigger>
-                      <TooltipContent>
-                        {item.label} ({item.shortcut})
+                      <TooltipContent side="bottom">
+                        <TooltipLabel label={item.label} shortcut={item.shortcut} />
                       </TooltipContent>
                     </Tooltip>
                   );
@@ -1116,29 +1236,35 @@ export const TextureEditor: React.FC = () => {
         {/* 2D Contextual Brush Settings + Synchronized Color Picker */}
         <div className="flex items-center gap-1.5 shrink-0">
           <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                data-brush-settings-trigger="2d"
-                aria-label="2D tool settings"
-                aria-expanded={settingsOpen}
-                title={`Configure ${activeCap2d.label} for 2D texture editing`}
-                className={cn(
-                  'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
-                  settingsOpen
-                    ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
-                )}
-              >
-                <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                <span>{activeCap2d.label}</span>
-                {activeCap2d.hasSize && (
-                  <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
-                    {toolSettings2d.brushSize}px
-                  </span>
-                )}
-              </button>
-            </PopoverTrigger>
+            <Tooltip open={settingsOpen ? false : undefined}>
+              <PopoverTrigger asChild>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-brush-settings-trigger="2d"
+                    aria-label="2D tool settings"
+                    aria-expanded={settingsOpen}
+                    className={cn(
+                      'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      settingsOpen
+                        ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                    )}
+                  >
+                    <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                    <span>{activeCap2d.label}</span>
+                    {activeCap2d.hasSize && (
+                      <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
+                        {toolSettings2d.brushSize}px
+                      </span>
+                    )}
+                  </button>
+                </TooltipTrigger>
+              </PopoverTrigger>
+              <TooltipContent side="bottom">
+                <TooltipLabel label={`${activeCap2d.label} Settings`} description="Configure 2D texture editing options" />
+              </TooltipContent>
+            </Tooltip>
             <PopoverContent
               side="bottom"
               align="end"
@@ -1173,71 +1299,93 @@ export const TextureEditor: React.FC = () => {
             {SKIN_WIDTH}×{texHeight}
           </span>
           <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
-            {(['base', 'outer'] as const).map((layerId) => {
-              const layer = layers[layerId];
-              const isSelected = activeLayer === layerId;
+            {(['base', 'outer'] as const).map((regionId) => {
+              const isSelected = activeUvRegion === regionId;
+              const label = regionId === 'base' ? 'Inner UV' : 'Outer UV';
               return (
-                <div key={layerId} className="flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => setActiveLayer(layerId)}
-                    aria-pressed={isSelected}
-                    title={`Edit ${layer.name} UV map`}
-                    className={cn(
-                      'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
-                      isSelected
-                        ? 'bg-[#262c36] text-[#a3e635]'
-                        : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                    )}
-                  >
-                    {layerId === 'base' ? 'Inner' : 'Outer'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleLayerVisibility(layerId)}
-                    aria-label={`${layer.visible ? 'Hide' : 'Show'} ${layer.name} in 2D`}
-                    aria-pressed={layer.visible}
-                    className={cn(
-                      'flex h-5 w-5 items-center justify-center rounded-[3px] transition-colors',
-                      layer.visible ? 'text-[#a3e635]' : 'text-[#5a6270]',
-                    )}
-                  >
-                    {layer.visible ? (
-                      <Eye className="h-3 w-3" />
-                    ) : (
-                      <EyeOff className="h-3 w-3" />
-                    )}
-                  </button>
-                </div>
+                <Tooltip key={regionId}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => setActiveUvRegion(regionId)}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
+                        isSelected
+                          ? 'bg-[#262c36] text-[#a3e635]'
+                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      {label}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    <TooltipLabel label={`Show ${regionId === 'base' ? 'Inner' : 'Outer'} UV Guides`} />
+                  </TooltipContent>
+                </Tooltip>
               );
             })}
+            {selectedLayer && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    tabIndex={0}
+                    aria-label={`Editing layer: ${selectedLayer.name}`}
+                    className={cn(
+                      'max-w-[96px] truncate px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      isolatedLayerId ? 'text-[#fbbf24]' : 'text-[#8f98a6]',
+                    )}
+                  >
+                    {isolatedLayerId ? `Solo: ${selectedLayer.name}` : selectedLayer.name}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <TooltipLabel
+                    label={`Editing Layer: ${selectedLayer.name}`}
+                    description={isolatedLayerId ? 'Isolated mode active' : undefined}
+                  />
+                </TooltipContent>
+              </Tooltip>
+            )}
           </div>
         </div>
 
         {/* 2D View Controls: Zoom, Fit, Pan, Pixel Grid, UV Highlight, Labels */}
         <div className="flex flex-wrap items-center gap-1 shrink-0">
           <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] px-0.5 h-6">
-            <button
-              type="button"
-              onClick={() => stepZoom2d(-1)}
-              aria-label="Zoom out 2D canvas"
-              title="Zoom out (-)"
-              className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
-            >
-              <ZoomOut className="h-3 w-3" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => stepZoom2d(-1)}
+                  aria-label="Zoom out 2D canvas"
+                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                >
+                  <ZoomOut className="h-3 w-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                <TooltipLabel label="Zoom Out" shortcut="-" />
+              </TooltipContent>
+            </Tooltip>
             <span className="min-w-[26px] text-center font-[var(--font-mono)] text-[10px] tabular-nums text-[#98a2b1]">
               {zoom}x
             </span>
-            <button
-              type="button"
-              onClick={() => stepZoom2d(1)}
-              aria-label="Zoom in 2D canvas"
-              title="Zoom in (+)"
-              className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
-            >
-              <ZoomIn className="h-3 w-3" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => stepZoom2d(1)}
+                  aria-label="Zoom in 2D canvas"
+                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                >
+                  <ZoomIn className="h-3 w-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                <TooltipLabel label="Zoom In" shortcut="+" />
+              </TooltipContent>
+            </Tooltip>
           </div>
 
           <Tooltip>
@@ -1372,7 +1520,7 @@ export const TextureEditor: React.FC = () => {
       >
         <div
           style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}
-          className="flex items-center justify-center"
+          className="relative flex items-center justify-center rounded-[2px] border border-[#2f3641] shadow-lg"
         >
           <canvas
             ref={canvasRef}
@@ -1388,11 +1536,20 @@ export const TextureEditor: React.FC = () => {
               if (draggingModeRef.current === 'paint') handlePointerUp();
             }}
             className={cn(
-              'pixelated rounded-[2px] border border-[#2f3641] shadow-lg touch-none',
+              'pixelated block touch-none',
               mode2d === 'pan'
                 ? 'cursor-grab active:cursor-grabbing'
                 : 'cursor-crosshair',
             )}
+            style={{ width: canvasW, height: canvasH }}
+          />
+          <canvas
+            ref={overlayCanvasRef}
+            data-testid="skin-2d-uv-overlay"
+            data-dpr={dpr}
+            data-zoom={zoom}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 block"
             style={{ width: canvasW, height: canvasH }}
           />
         </div>

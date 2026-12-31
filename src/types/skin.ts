@@ -83,6 +83,7 @@ export interface CloneSourcePoint {
   x: number;
   y: number;
   layer: LayerId;
+  layerId?: string;
   part?: BodyPartId;
   face?: FaceId;
 }
@@ -147,6 +148,38 @@ export interface PartDimensions {
   depth: number;
 }
 
+export type LayerBlendMode =
+  | 'normal'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'darken'
+  | 'lighten'
+  | 'additive';
+
+export type ImportSkinMode =
+  | 'new-layer'
+  | 'replace-base'
+  | 'replace-layer'
+  | 'replace-project';
+
+export interface SkinLayer {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number; // 0 to 1
+  blendMode: LayerBlendMode;
+  locked: boolean;
+  isBase?: boolean;
+  /** Tracks whether a Base Skin layer has been edited/replaced since blank creation. */
+  isModified?: boolean;
+}
+
+export interface LayerSnapshot {
+  layer: SkinLayer;
+  buffer: Uint8ClampedArray;
+}
+
 export interface LayerState {
   id: LayerId;
   name: string;
@@ -183,12 +216,89 @@ export interface PixelChange {
   newA: number;
 }
 
-export interface HistoryEntry {
-  id: number;
-  label: string;
-  layer: LayerId;
-  changes: PixelChange[];
-}
+export type HistoryEntry =
+  | {
+      kind: 'pixels';
+      id: number;
+      label: string;
+      layerId: string;
+      changes: PixelChange[];
+      prevIsModified?: boolean;
+      nextIsModified?: boolean;
+    }
+  | {
+      kind: 'layer-add';
+      id: number;
+      label: string;
+      index: number;
+      snapshot: LayerSnapshot;
+      prevSelectedLayerId: string;
+      nextSelectedLayerId: string;
+    }
+  | {
+      kind: 'layer-delete';
+      id: number;
+      label: string;
+      index: number;
+      snapshot: LayerSnapshot;
+      prevSelectedLayerId: string;
+      nextSelectedLayerId: string;
+    }
+  | {
+      kind: 'layer-meta';
+      id: number;
+      label: string;
+      layerId: string;
+      before: Partial<
+        Pick<
+          SkinLayer,
+          'name' | 'visible' | 'opacity' | 'blendMode' | 'locked' | 'isBase' | 'isModified'
+        >
+      >;
+      after: Partial<
+        Pick<
+          SkinLayer,
+          'name' | 'visible' | 'opacity' | 'blendMode' | 'locked' | 'isBase' | 'isModified'
+        >
+      >;
+    }
+  | {
+      kind: 'layer-reorder';
+      id: number;
+      label: string;
+      beforeOrder: string[];
+      afterOrder: string[];
+    }
+  | {
+      kind: 'layer-replace';
+      id: number;
+      label: string;
+      layerId: string;
+      beforeMeta?: Partial<
+        Pick<
+          SkinLayer,
+          'name' | 'blendMode' | 'opacity' | 'visible' | 'locked' | 'isBase' | 'isModified'
+        >
+      >;
+      afterMeta?: Partial<
+        Pick<
+          SkinLayer,
+          'name' | 'blendMode' | 'opacity' | 'visible' | 'locked' | 'isBase' | 'isModified'
+        >
+      >;
+      changes: PixelChange[];
+    }
+  | {
+      kind: 'layer-stack';
+      id: number;
+      label: string;
+      beforeLayers: LayerSnapshot[];
+      afterLayers: LayerSnapshot[];
+      beforeSelectedLayerId: string;
+      afterSelectedLayerId: string;
+      beforeIsolatedLayerId?: string | null;
+      afterIsolatedLayerId?: string | null;
+    };
 
 export interface MirrorSettings {
   enabled: boolean;

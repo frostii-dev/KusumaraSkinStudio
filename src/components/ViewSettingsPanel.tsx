@@ -2,6 +2,7 @@ import React from 'react';
 import { Axis3d, Grid3x3 } from 'lucide-react';
 import { Slider } from './ui/slider';
 import { Switch } from './ui/switch';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { useEditorStore } from '../stores/editorStore';
 import type {
   BackgroundPreset,
@@ -64,21 +65,26 @@ export const ViewSettingsPanel: React.FC = () => {
           className="grid grid-cols-3 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5"
         >
           {LIGHTING_MODES.map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              onClick={() => setLightingPreset(mode.id)}
-              aria-pressed={lighting.preset === mode.id}
-              title={mode.title}
-              className={cn(
-                'h-6 rounded-[4px] text-[10px] font-medium transition-colors whitespace-nowrap',
-                lighting.preset === mode.id
-                  ? 'bg-[#262c36] text-[#a3e635]'
-                  : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-              )}
-            >
-              {mode.label}
-            </button>
+            <Tooltip key={mode.id}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => setLightingPreset(mode.id)}
+                  aria-pressed={lighting.preset === mode.id}
+                  className={cn(
+                    'h-6 rounded-[4px] text-[10px] font-medium transition-colors whitespace-nowrap',
+                    lighting.preset === mode.id
+                      ? 'bg-[#262c36] text-[#a3e635]'
+                      : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+                  )}
+                >
+                  {mode.label}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel label={`${mode.label} Lighting`} description={mode.title} />
+              </TooltipContent>
+            </Tooltip>
           ))}
         </div>
       </div>
@@ -121,37 +127,42 @@ export const ViewSettingsPanel: React.FC = () => {
         <span className="text-[11px] font-medium text-[#8f98a6]">Background</span>
         <div className="grid grid-cols-5 gap-1">
           {BG_OPTIONS.map((bg) => (
-            <button
-              key={bg.id}
-              type="button"
-              onClick={() => setBackgroundPreset(bg.id)}
-              aria-pressed={viewport.backgroundPreset === bg.id}
-              title={bg.label}
-              className={cn(
-                'flex flex-col items-center gap-1 rounded-[4px] border p-1 text-[9px] font-medium transition-colors',
-                viewport.backgroundPreset === bg.id
-                  ? 'border-[#84cc16]/60 bg-[#84cc16]/12 text-[#a3e635]'
-                  : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] hover:text-[#e8ecf2]',
-              )}
-            >
-              <span
-                className={cn(
-                  'h-3 w-full rounded-[2px] border border-[#3a414e]',
-                  bg.swatch === 'checker' && 'checkerboard-dark',
-                )}
-                style={
-                  bg.swatch === 'checker'
-                    ? undefined
-                    : {
-                        backgroundColor:
-                          bg.swatch === 'custom'
-                            ? viewport.customBackground
-                            : bg.swatch,
-                      }
-                }
-              />
-              <span>{bg.label}</span>
-            </button>
+            <Tooltip key={bg.id}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => setBackgroundPreset(bg.id)}
+                  aria-pressed={viewport.backgroundPreset === bg.id}
+                  className={cn(
+                    'flex flex-col items-center gap-1 rounded-[4px] border p-1 text-[9px] font-medium transition-colors',
+                    viewport.backgroundPreset === bg.id
+                      ? 'border-[#84cc16]/60 bg-[#84cc16]/12 text-[#a3e635]'
+                      : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] hover:text-[#e8ecf2]',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'h-3 w-full rounded-[2px] border border-[#3a414e]',
+                      bg.swatch === 'checker' && 'checkerboard-dark',
+                    )}
+                    style={
+                      bg.swatch === 'checker'
+                        ? undefined
+                        : {
+                            backgroundColor:
+                              bg.swatch === 'custom'
+                                ? viewport.customBackground
+                                : bg.swatch,
+                          }
+                    }
+                  />
+                  <span>{bg.label}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel label={`${bg.label} Background`} />
+              </TooltipContent>
+            </Tooltip>
           ))}
         </div>
         {viewport.backgroundPreset === 'custom' && (

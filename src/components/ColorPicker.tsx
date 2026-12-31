@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ClipboardPaste, Copy, Pipette, Plus, X } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { hexToRgba, hsvToRgb, isValidHex, rgbToHex, rgbToHsv } from '../engine/colorUtils';
 import { parseClipboardHex } from '../engine/floatingPanel';
 import { useToolStore } from '../stores/toolStore';
@@ -141,46 +142,64 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setToolForPane(targetPane, 'eyedropper');
-              if (targetPane === '3d') setInteractionMode('paint');
-            }}
-            aria-label="Eyedropper tool (I)"
-            aria-pressed={activeTool === 'eyedropper'}
-            title="Eyedropper (I)"
-            className={cn(
-              'flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors',
-              activeTool === 'eyedropper'
-                ? 'bg-[#84cc16]/20 text-[#a3e635]'
-                : 'text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]',
-            )}
-          >
-            <Pipette className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyHex}
-            aria-label="Copy HEX color"
-            title="Copy HEX value"
-            className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#8f98a6] transition-colors hover:bg-[#242931] hover:text-[#e8ecf2]"
-          >
-            {copied ? (
-              <Check className="h-3.5 w-3.5 text-[#a3e635]" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={handlePasteHex}
-            aria-label="Paste HEX color"
-            title="Paste HEX value"
-            className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#8f98a6] transition-colors hover:bg-[#242931] hover:text-[#e8ecf2]"
-          >
-            <ClipboardPaste className="h-3.5 w-3.5" />
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolForPane(targetPane, 'eyedropper');
+                  if (targetPane === '3d') setInteractionMode('paint');
+                }}
+                aria-label="Eyedropper tool (I)"
+                aria-pressed={activeTool === 'eyedropper'}
+                className={cn(
+                  'flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors',
+                  activeTool === 'eyedropper'
+                    ? 'bg-[#84cc16]/20 text-[#a3e635]'
+                    : 'text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                )}
+              >
+                <Pipette className="h-3.5 w-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <TooltipLabel label="Eyedropper" shortcut="I" />
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={handleCopyHex}
+                aria-label="Copy HEX color"
+                className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#8f98a6] transition-colors hover:bg-[#242931] hover:text-[#e8ecf2]"
+              >
+                {copied ? (
+                  <Check className="h-3.5 w-3.5 text-[#a3e635]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <TooltipLabel label={copied ? 'Copied!' : 'Copy HEX Value'} />
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={handlePasteHex}
+                aria-label="Paste HEX color"
+                className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#8f98a6] transition-colors hover:bg-[#242931] hover:text-[#e8ecf2]"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <TooltipLabel label="Paste HEX Value" />
+            </TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
@@ -262,15 +281,20 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
           <div className="text-[10px] font-medium text-[#8f98a6]">Recent</div>
           <div className="grid grid-cols-8 gap-1">
             {recentColors.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() => setPrimaryColor(hex)}
-                aria-label={`Use recent color ${hex}`}
-                title={hex.toUpperCase()}
-                className="h-5 w-full rounded-[3px] border border-[#2b303a] transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
-                style={{ backgroundColor: hex }}
-              />
+              <Tooltip key={hex}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setPrimaryColor(hex)}
+                    aria-label={`Use recent color ${hex}`}
+                    className="h-5 w-full rounded-[3px] border border-[#2b303a] transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
+                    style={{ backgroundColor: hex }}
+                  />
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel label={hex.toUpperCase()} />
+                </TooltipContent>
+              </Tooltip>
             ))}
           </div>
         </div>
@@ -293,22 +317,28 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
         <div className="grid grid-cols-8 gap-1">
           {customPalette.map((hex) => (
             <div key={hex} className="group relative">
-              <button
-                type="button"
-                onClick={() => setPrimaryColor(hex, true)}
-                aria-label={`Select palette color ${hex}`}
-                title={`${hex.toUpperCase()} (right-click to remove)`}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  removePaletteColor(hex);
-                }}
-                className={`h-5 w-full rounded-[3px] border transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16] ${
-                  primaryColor.toLowerCase() === hex.toLowerCase()
-                    ? 'border-[#e8ecf2] ring-1 ring-[#84cc16]'
-                    : 'border-[#2b303a]'
-                }`}
-                style={{ backgroundColor: hex }}
-              />
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setPrimaryColor(hex, true)}
+                    aria-label={`Select palette color ${hex}`}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      removePaletteColor(hex);
+                    }}
+                    className={`h-5 w-full rounded-[3px] border transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16] ${
+                      primaryColor.toLowerCase() === hex.toLowerCase()
+                        ? 'border-[#e8ecf2] ring-1 ring-[#84cc16]'
+                        : 'border-[#2b303a]'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel label={hex.toUpperCase()} description="Right-click to remove" />
+                </TooltipContent>
+              </Tooltip>
               <button
                 type="button"
                 onClick={() => removePaletteColor(hex)}

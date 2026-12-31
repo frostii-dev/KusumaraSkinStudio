@@ -48,7 +48,8 @@ interface EditorStoreState {
   cameraRequest: { preset: CameraViewPreset; seq: number };
   zoom3dRequest: { factor: number; seq: number };
 
-  // Global Modals & Feedback
+  // Global Modals & Docked Panels
+  showLayerPanel: boolean;
   showNewSkinDialog: boolean;
   showImportDialog: boolean;
   showExportDialog: boolean;
@@ -80,6 +81,8 @@ interface EditorStoreState {
   requestCameraView: (preset: CameraViewPreset) => void;
   requestZoom3d: (factor: number) => void;
 
+  setShowLayerPanel: (open: boolean) => void;
+  toggleLayerPanel: () => void;
   setShowNewSkinDialog: (open: boolean) => void;
   setShowImportDialog: (open: boolean) => void;
   setShowExportDialog: (open: boolean) => void;
@@ -109,6 +112,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   cameraRequest: { preset: 'default', seq: 0 },
   zoom3dRequest: { factor: 1, seq: 0 },
 
+  showLayerPanel: true,
   showNewSkinDialog: false,
   showImportDialog: false,
   showExportDialog: false,
@@ -117,8 +121,8 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   setLayout: (layout) => set({ layout }),
   setActivePane: (activePane) => set({ activePane }),
 
-  setZoom2d: (zoom) => set({ zoom2d: Math.max(2, Math.min(20, zoom)) }),
-  stepZoom2d: (delta) => set((s) => ({ zoom2d: Math.max(2, Math.min(20, s.zoom2d + delta)) })),
+  setZoom2d: (zoom) => set({ zoom2d: Math.max(1, Math.min(20, zoom)) }),
+  stepZoom2d: (delta) => set((s) => ({ zoom2d: Math.max(1, Math.min(20, s.zoom2d + delta)) })),
   setMode2d: (mode2d) => set({ mode2d }),
   requestFit2d: () => set((s) => ({ fit2dSeq: s.fit2dSeq + 1 })),
   togglePixelGrid2d: () => set((s) => ({ showPixelGrid2d: !s.showPixelGrid2d })),
@@ -178,6 +182,8 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
       zoom3dRequest: { factor, seq: s.zoom3dRequest.seq + 1 },
     })),
 
+  setShowLayerPanel: (showLayerPanel) => set({ showLayerPanel }),
+  toggleLayerPanel: () => set((s) => ({ showLayerPanel: !s.showLayerPanel })),
   setShowNewSkinDialog: (showNewSkinDialog) => set({ showNewSkinDialog }),
   setShowImportDialog: (showImportDialog) => set({ showImportDialog }),
   setShowExportDialog: (showExportDialog) => set({ showExportDialog }),

@@ -7,6 +7,7 @@ import {
   Shirt,
   UserRound,
 } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { useEditorStore } from '../stores/editorStore';
 import { countVisibleParts } from '../engine/partVisibility';
 import type { BodyPartId } from '../types/skin';
@@ -75,32 +76,40 @@ export const PartsVisibilityPanel: React.FC = () => {
         {PART_ROWS.map((part) => {
           const isVisible = partVisibility[part.id];
           return (
-            <button
-              key={part.id}
-              type="button"
-              onClick={() => togglePartVisibility(part.id)}
-              aria-label={`${isVisible ? 'Hide' : 'Show'} ${part.ariaName}`}
-              aria-pressed={isVisible}
-              title={`${isVisible ? 'Hide' : 'Show'} ${part.ariaName} (inner & outer)`}
-              className={cn(
-                'flex h-8 items-center justify-between gap-1 rounded-md border px-2 text-left transition-colors',
-                isVisible
-                  ? 'border-[#84cc16]/35 bg-[#20261e] text-[#e8ecf2] hover:border-[#84cc16]/55'
-                  : 'border-[#2b303a] bg-[#14171c] text-[#687382] hover:border-[#373e4b] hover:text-[#98a2b1]',
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className={cn(isVisible ? 'text-[#98a2b1]' : 'text-[#4e5664]')}>
-                  {part.icon}
-                </span>
-                <span className="truncate text-[11px] font-medium">{part.label}</span>
-              </span>
-              {isVisible ? (
-                <Eye className="h-3.5 w-3.5 shrink-0 text-[#a3e635]" />
-              ) : (
-                <EyeOff className="h-3.5 w-3.5 shrink-0 text-[#5b6370]" />
-              )}
-            </button>
+            <Tooltip key={part.id}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => togglePartVisibility(part.id)}
+                  aria-label={`${isVisible ? 'Hide' : 'Show'} ${part.ariaName}`}
+                  aria-pressed={isVisible}
+                  className={cn(
+                    'flex h-8 items-center justify-between gap-1 rounded-md border px-2 text-left transition-colors',
+                    isVisible
+                      ? 'border-[#84cc16]/35 bg-[#20261e] text-[#e8ecf2] hover:border-[#84cc16]/55'
+                      : 'border-[#2b303a] bg-[#14171c] text-[#687382] hover:border-[#373e4b] hover:text-[#98a2b1]',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className={cn(isVisible ? 'text-[#98a2b1]' : 'text-[#4e5664]')}>
+                      {part.icon}
+                    </span>
+                    <span className="truncate text-[11px] font-medium">{part.label}</span>
+                  </span>
+                  {isVisible ? (
+                    <Eye className="h-3.5 w-3.5 shrink-0 text-[#a3e635]" />
+                  ) : (
+                    <EyeOff className="h-3.5 w-3.5 shrink-0 text-[#5b6370]" />
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel
+                  label={`${isVisible ? 'Hide' : 'Show'} ${part.ariaName}`}
+                  description="Toggles both inner & outer layers"
+                />
+              </TooltipContent>
+            </Tooltip>
           );
         })}
       </div>

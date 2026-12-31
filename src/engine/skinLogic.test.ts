@@ -185,14 +185,14 @@ test('HistoryManager handles undo, redo, branch truncation, and buffer restorati
 
   // Undo Stroke 2
   const u1 = history.undo();
-  assert.ok(u1);
+  assert.ok(u1 && u1.kind === 'pixels');
   applyHistoryChanges(buffer, u1.changes, 'undo');
   assert.equal(getPixel(buffer, '64x64', 8, 8).r, 255);
   assert.equal(history.getCounts().redoCount, 1);
 
   // Redo Stroke 2
   const r1 = history.redo();
-  assert.ok(r1);
+  assert.ok(r1 && r1.kind === 'pixels');
   applyHistoryChanges(buffer, r1.changes, 'redo');
   assert.equal(getPixel(buffer, '64x64', 8, 8).g, 204);
 

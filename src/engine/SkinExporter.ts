@@ -1,7 +1,8 @@
-import type { LayerState, SkinFormat, SkinModelType } from '../types/skin';
+import type { SkinFormat, SkinModelType } from '../types/skin';
 import {
-  getSkinHeight,
   SKIN_WIDTH,
+  getSkinHeight,
+  splitImportedSkinPixels,
   upgradeLegacyToModern,
 } from './SkinTexture';
 import { getSkinUVRects } from './SkinUV';
@@ -11,25 +12,31 @@ export interface ExportOptions {
   targetFormat: SkinFormat;
   model: SkinModelType;
   includeOuter: boolean;
-  baseLayer: LayerState;
-  outerLayer: LayerState;
 }
 
 /**
- * Produces a Minecraft Java Edition compatible PNG Blob preserving exact UV layout and transparency.
+ * Produces a Minecraft Java Edition compatible PNG Blob from a flattened composited RGBA buffer,
+ * preserving exact blend-mode/opacity results, UV layout, and transparency.
  */
-export async function exportSkinToBlob(
-  baseBuffer: Uint8ClampedArray,
-  outerBuffer: Uint8ClampedArray,
+export async function exportCompositeSkinToBlob(
+  compositeBuffer: Uint8ClampedArray,
   sourceFormat: SkinFormat,
   options: ExportOptions,
 ): Promise<Blob> {
-  let workingBase = baseBuffer;
-  let workingOuter = outerBuffer;
+  const sourceUvRects = getSkinUVRects(options.model, sourceFormat);
+  const split = splitImportedSkinPixels(
+    compositeBuffer,
+    sourceFormat,
+    options.model,
+    sourceUvRects,
+  );
+
+  let workingBase = split.base;
+  let workingOuter = split.outer;
   let outFormat = sourceFormat;
 
   if (sourceFormat === '64x32' && options.targetFormat === '64x64') {
-    const upgraded = upgradeLegacyToModern(baseBuffer, outerBuffer, options.model);
+    const upgraded = upgradeLegacyToModern(split.base, split.outer, options.model);
     workingBase = upgraded.base;
     workingOuter = upgraded.outer;
     outFormat = '64x64';
@@ -40,23 +47,12 @@ export async function exportSkinToBlob(
   const outHeight = getSkinHeight(outFormat);
   const combined = new Uint8ClampedArray(SKIN_WIDTH * outHeight * 4);
 
-  // Copy base layer strictly respecting base opacity if < 1
-  const baseOp = options.baseLayer.visible ? options.baseLayer.opacity : 0;
-  const outerOp = options.includeOuter && options.outerLayer.visible ? options.outerLayer.opacity : 0;
+  // Copy all non-outer pixels from base region
+  const copyLen = Math.min(workingBase.length, combined.length);
+  combined.set(workingBase.subarray(0, copyLen));
 
-  const pixelCount = SKIN_WIDTH * outHeight;
-  for (let p = 0; p < pixelCount; p++) {
-    const i = p * 4;
-    if (baseOp > 0 && workingBase[i + 3] > 0) {
-      combined[i] = workingBase[i];
-      combined[i + 1] = workingBase[i + 1];
-      combined[i + 2] = workingBase[i + 2];
-      combined[i + 3] = Math.round(workingBase[i + 3] * baseOp);
-    }
-  }
-
-  // Write outer layer pixels directly into their dedicated UV islands (NEVER overwrite base regions!)
-  if (outerOp > 0) {
+  // Write outer layer pixels directly into their dedicated UV islands when enabled
+  if (options.includeOuter) {
     const outerRects = getSkinUVRects(options.model, outFormat, 'outer');
     for (const r of outerRects) {
       for (let y = r.y; y < r.y + r.h && y < outHeight; y++) {
@@ -67,7 +63,7 @@ export async function exportSkinToBlob(
             combined[i] = workingOuter[i];
             combined[i + 1] = workingOuter[i + 1];
             combined[i + 2] = workingOuter[i + 2];
-            combined[i + 3] = Math.round(a * outerOp);
+            combined[i + 3] = a;
           }
         }
       }
@@ -92,7 +88,7 @@ export async function exportSkinToBlob(
 }
 
 export function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const safeName = (fileName.trim() || 'minecraft-skin')
+  const safeName = (fileName.trim() || 'kusumara-skin')
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/\.png$/i, '');
   const url = URL.createObjectURL(blob);

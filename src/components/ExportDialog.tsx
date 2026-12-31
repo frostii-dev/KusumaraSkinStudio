@@ -9,8 +9,9 @@ import {
 } from './ui/dialog';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
-import { exportSkinToBlob, triggerBlobDownload } from '../engine/SkinExporter';
-import { skinBuffers, useSkinStore } from '../stores/skinStore';
+import { exportCompositeSkinToBlob, triggerBlobDownload } from '../engine/SkinExporter';
+import { compositeLayerStack } from '../engine/layerCompositor';
+import { layerBuffers, useSkinStore } from '../stores/skinStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { SkinFormat } from '../types/skin';
 import { cn } from '../lib/utils';
@@ -37,21 +38,23 @@ export const ExportDialog: React.FC = () => {
     }
   }, [open, skinName, format]);
 
+  const visibleCount = layers.filter((l) => l.visible).length;
+
   const handleDownload = async () => {
     setExporting(true);
     try {
-      const blob = await exportSkinToBlob(skinBuffers.base, skinBuffers.outer, format, {
+      // Flatten ONLY visible layers with real blend modes & opacity (ignores isolated preview state)
+      const flattened = compositeLayerStack(layers, layerBuffers, format, null);
+      const blob = await exportCompositeSkinToBlob(flattened, format, {
         fileName,
         targetFormat,
         model,
         includeOuter,
-        baseLayer: layers.base,
-        outerLayer: layers.outer,
       });
       triggerBlobDownload(blob, fileName);
       useSkinStore.getState().markExported();
       setOpen(false);
-      showToast(`Exported ${fileName || 'minecraft-skin'}.png (${targetFormat})`, 'success');
+      showToast(`Exported ${fileName || 'kusumara-skin'}.png (${targetFormat})`, 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Export failed';
       showToast(msg, 'error');
@@ -64,9 +67,10 @@ export const ExportDialog: React.FC = () => {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle>Export Skin PNG</DialogTitle>
+          <DialogTitle>Export Minecraft Skin</DialogTitle>
           <DialogDescription>
-            Save a Minecraft Java Edition compatible PNG texture preserving transparency.
+            Flattens all {visibleCount} visible layer{visibleCount === 1 ? '' : 's'} with blend modes
+            and opacity into a Minecraft-ready PNG texture.
           </DialogDescription>
         </DialogHeader>
 
@@ -106,18 +110,19 @@ export const ExportDialog: React.FC = () => {
           </div>
 
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[#c5ccd7]">Include Outer Overlay Layer</span>
+            <span className="text-[#c5ccd7]">Include Outer Overlay UV Region</span>
             <Switch
               checked={includeOuter}
               onCheckedChange={setIncludeOuter}
-              aria-label="Include outer overlay layer"
+              aria-label="Include outer overlay UV region"
             />
           </div>
 
           <p className="rounded-md border border-[#2b303a] bg-[#14171c] px-2.5 py-2 text-[11px] leading-relaxed text-[#8f98a6]">
             Configured for the active{' '}
             <span className="font-semibold text-[#e8ecf2] capitalize">{model}</span>{' '}
-            ({model === 'slim' ? '3px arms' : '4px arms'}) model variant.
+            ({model === 'slim' ? '3px arms' : '4px arms'}) model variant. Your multi-layer stack
+            remains intact in the editor.
           </p>
 
           <div className="flex justify-end gap-2 pt-1">

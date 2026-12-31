@@ -5,7 +5,10 @@ import {
   CheckCircle2,
   Globe,
   ImagePlus,
+  Layers,
   Loader2,
+  RefreshCw,
+  Replace,
   Upload,
   User,
   XCircle,
@@ -31,9 +34,10 @@ import {
   fetchSkinFromDirectUrl,
   lookupSkinByUsername,
 } from '../engine/MojangSkinClient';
+import { findBaseLayer } from '../engine/baseLayer';
 import { useEditorStore } from '../stores/editorStore';
 import { useSkinStore } from '../stores/skinStore';
-import type { SkinModelType } from '../types/skin';
+import type { ImportSkinMode, SkinModelType } from '../types/skin';
 import { cn } from '../lib/utils';
 
 const IMPORT_TABS: Array<{ id: ImportSourceKind; label: string; icon: React.ReactNode }> = [
@@ -48,10 +52,21 @@ export const ImportSkinDialog: React.FC = () => {
   const showToast = useEditorStore((s) => s.showToast);
 
   const currentSkinName = useSkinStore((s) => s.skinName);
+  const layers = useSkinStore((s) => s.layers);
+  const selectedLayerId = useSkinStore((s) => s.selectedLayerId);
   const hasUnsavedChanges = useSkinStore((s) => s.hasUnsavedChanges);
-  const loadImportedSkin = useSkinStore((s) => s.loadImportedSkin);
+  const importSkinAsLayer = useSkinStore((s) => s.importSkinAsLayer);
+  const replaceBaseSkin = useSkinStore((s) => s.replaceBaseSkin);
+  const replaceSelectedLayer = useSkinStore((s) => s.replaceSelectedLayer);
+  const replaceProjectWithSkin = useSkinStore((s) => s.replaceProjectWithSkin);
+  const setModel = useSkinStore((s) => s.setModel);
+
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
+  const baseLayer = findBaseLayer(layers);
 
   const [activeTab, setActiveTab] = useState<ImportSourceKind>('upload');
+  const [importMode, setImportMode] = useState<ImportSkinMode>('replace-base');
+  const [confirmReplaceBase, setConfirmReplaceBase] = useState(false);
   const [usernameInput, setUsernameInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
@@ -85,6 +100,8 @@ export const ImportSkinDialog: React.FC = () => {
       setPreview(null);
       setErrorMessage(null);
       setIsDragOver(false);
+      setImportMode('replace-base');
+      setConfirmReplaceBase(false);
     }
   }, [open, abortInFlight]);
 
@@ -232,15 +249,93 @@ export const ImportSkinDialog: React.FC = () => {
     }
   };
 
+  const executeImportAsNewLayer = () => {
+    if (!preview) return;
+    const finalized = finalizeImportedSkin(preview, selectedModel, customName);
+    const res = importSkinAsLayer(
+      finalized.name,
+      preview.rawPixels,
+      preview.format,
+      finalized.detectedModel,
+    );
+    if (!res.ok) {
+      setErrorMessage(res.reason || 'Could not import layer.');
+      return;
+    }
+    setModel(finalized.detectedModel);
+    setConfirmReplaceBase(false);
+    setOpen(false);
+    showToast(
+      `Added layer "${finalized.name}" (${finalized.format}, ${finalized.detectedModel})`,
+      'success',
+    );
+  };
+
+  const executeReplaceBase = () => {
+    if (!preview) return;
+    const finalized = finalizeImportedSkin(preview, selectedModel, customName);
+    const res = replaceBaseSkin(
+      preview.rawPixels,
+      preview.format,
+      finalized.detectedModel,
+      baseLayer ? undefined : 'Base Skin',
+    );
+    if (!res.ok) {
+      setConfirmReplaceBase(false);
+      setErrorMessage(res.reason || 'Could not replace Base Skin.');
+      return;
+    }
+    setModel(finalized.detectedModel);
+    setConfirmReplaceBase(false);
+    setOpen(false);
+    showToast(
+      res.created
+        ? `Added Base Skin from "${finalized.name}"`
+        : `Replaced Base Skin (overlays preserved) — Undo with Ctrl+Z`,
+      'success',
+    );
+  };
+
   const handleConfirmImport = () => {
     if (!preview) return;
     const finalized = finalizeImportedSkin(preview, selectedModel, customName);
-    loadImportedSkin(
+
+    if (importMode === 'new-layer') {
+      executeImportAsNewLayer();
+      return;
+    }
+
+    if (importMode === 'replace-base') {
+      if (baseLayer?.isModified) {
+        setConfirmReplaceBase(true);
+        return;
+      }
+      executeReplaceBase();
+      return;
+    }
+
+    if (importMode === 'replace-layer') {
+      const res = replaceSelectedLayer(
+        preview.rawPixels,
+        preview.format,
+        finalized.detectedModel,
+        finalized.name,
+      );
+      if (!res.ok) {
+        setErrorMessage(res.reason || 'Could not replace selected layer.');
+        return;
+      }
+      setModel(finalized.detectedModel);
+      setOpen(false);
+      showToast(`Replaced layer "${finalized.name}"`, 'success');
+      return;
+    }
+
+    replaceProjectWithSkin(
       finalized.name,
-      finalized.format,
+      preview.format,
       finalized.detectedModel,
-      finalized.base,
-      finalized.outer,
+      preview.rawPixels,
     );
     setOpen(false);
     showToast(
@@ -260,8 +355,8 @@ export const ImportSkinDialog: React.FC = () => {
         <DialogHeader className="min-w-0 pr-6">
           <DialogTitle>Import Minecraft Skin</DialogTitle>
           <DialogDescription>
-            Load an existing 64×64 or 64×32 PNG texture from your device, a Java username, or a
-            direct image URL.
+            Load an existing 64×64 or 64×32 PNG texture into Kusumara Skin Studio from your device,
+            a Java username, or a direct image URL.
           </DialogDescription>
         </DialogHeader>
 
@@ -399,9 +494,8 @@ export const ImportSkinDialog: React.FC = () => {
                 </label>
 
                 <p className="rounded-md border border-[#2b303a] bg-[#14171c] px-2.5 py-2 text-[11px] leading-relaxed text-[#8f98a6]">
-                  Queries Mojang&apos;s public Java profile endpoints directly from your browser.
-                  Note that Mojang&apos;s profile API may restrict cross-origin (CORS) requests in
-                  some browsers; if blocked, use Upload PNG or a direct texture URL.
+                  Uses the Moonrise public skin API with MC-Heads fallback to retrieve the player&apos;s
+                  original Java skin texture directly in your browser.
                 </p>
               </form>
             )}
@@ -606,8 +700,130 @@ export const ImportSkinDialog: React.FC = () => {
               </span>
             </div>
 
-            {/* Unsaved Changes Warning */}
-            {hasUnsavedChanges && (
+            {/* Import Destination Mode */}
+            <div className="space-y-1.5">
+              <span className="text-[11px] text-[#8f98a6]">Import Destination</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {([
+                  {
+                    id: 'replace-base',
+                    label: baseLayer ? 'Replace Base Skin' : 'Import as Base Skin',
+                    sub: baseLayer
+                      ? `${baseLayer.name} (keeps overlays)`
+                      : 'Adds new Base Skin at bottom',
+                    icon: <RefreshCw className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    id: 'new-layer',
+                    label: 'New Layer',
+                    sub: 'Add above selected',
+                    icon: <Layers className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    id: 'replace-layer',
+                    label: 'Replace Selected Layer',
+                    sub: selectedLayer ? selectedLayer.name : 'Active layer',
+                    icon: <RefreshCw className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    id: 'replace-project',
+                    label: 'Replace Project',
+                    sub: 'Reset all layers',
+                    icon: <Replace className="h-3.5 w-3.5" />,
+                  },
+                ] as const).map((opt) => {
+                  const selected = importMode === opt.id;
+                  const isLockedReplace =
+                    (opt.id === 'replace-layer' && Boolean(selectedLayer?.locked)) ||
+                    (opt.id === 'replace-base' && Boolean(baseLayer?.locked));
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isLockedReplace}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setConfirmReplaceBase(false);
+                        setImportMode(opt.id);
+                      }}
+                      className={cn(
+                        'flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-2 text-left transition-colors',
+                        selected
+                          ? 'border-[#84cc16]/70 bg-[#1a2216] text-[#bef264]'
+                          : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4656]',
+                        isLockedReplace && 'cursor-not-allowed opacity-45',
+                      )}
+                    >
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </div>
+                      <span className="w-full truncate text-[10px] text-[#7e8999]">
+                        {isLockedReplace ? 'Target layer is locked' : opt.sub}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-[#ef4444]/40 bg-[#2a1717] px-3 py-2 text-[11px] leading-relaxed text-[#fca5a5]"
+              >
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {/* Modified Base Skin Explicit Confirmation */}
+            {confirmReplaceBase && baseLayer && (
+              <div
+                role="alert"
+                data-testid="replace-base-warning"
+                className="space-y-2 rounded-md border border-[#f59e0b]/45 bg-[#2b2112] px-3 py-2.5 text-[11px] leading-relaxed text-[#fde68a]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#f59e0b]" />
+                  <span>
+                    Base Skin <strong className="font-semibold">&ldquo;{baseLayer.name}&rdquo;</strong>{' '}
+                    has been modified. Replacing it will overwrite its pixel data while keeping all
+                    unrelated overlay layers intact.
+                  </span>
+                </div>
+                <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setConfirmReplaceBase(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={executeImportAsNewLayer}
+                  >
+                    Import as New Layer
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    data-testid="confirm-replace-base-btn"
+                    onClick={executeReplaceBase}
+                  >
+                    Replace Base Skin
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Unsaved Changes Warning (only when replacing entire project) */}
+            {importMode === 'replace-project' && hasUnsavedChanges && (
               <div
                 role="alert"
                 className="flex items-start gap-2 rounded-md border border-[#f59e0b]/40 bg-[#2b2112] px-3 py-2 text-[11px] leading-relaxed text-[#fde68a]"
@@ -618,19 +834,35 @@ export const ImportSkinDialog: React.FC = () => {
                   <strong className="font-semibold">
                     &ldquo;{currentSkinName || 'Untitled Skin'}&rdquo;
                   </strong>
-                  . Importing will replace the current skin buffers and clear undo history.
+                  . Replacing the entire project will discard all layers and clear undo history.
                 </span>
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#2b303a]">
-              <Button type="button" variant="secondary" size="sm" onClick={handleCancelModal}>
-                Cancel
-              </Button>
-              <Button type="button" variant="default" size="sm" onClick={handleConfirmImport}>
-                Import Skin
-              </Button>
-            </div>
+            {!confirmReplaceBase && (
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#2b303a]">
+                <Button type="button" variant="secondary" size="sm" onClick={handleCancelModal}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  data-testid="import-confirm-btn"
+                  onClick={handleConfirmImport}
+                >
+                  {importMode === 'new-layer'
+                    ? 'Import as New Layer'
+                    : importMode === 'replace-base'
+                      ? baseLayer
+                        ? 'Replace Base Skin'
+                        : 'Import as Base Skin'
+                      : importMode === 'replace-layer'
+                        ? 'Replace Selected Layer'
+                        : 'Replace Entire Project'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </DialogContent>

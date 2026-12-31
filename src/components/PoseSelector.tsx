@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, PersonStanding, RotateCcw } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import {
   DEFAULT_POSE_ID,
   getPosePreset,
@@ -101,37 +102,43 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`Pose selector: ${activePreset.label}`}
-          title="Change character pose"
-          className={cn(
-            'flex h-6 items-center gap-1 rounded-[4px] px-2 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0',
-            open || !isDefault
-              ? 'bg-[#262c36] text-[#a3e635]'
-              : 'text-[#c5ccd7] hover:bg-[#242931] hover:text-[#e8ecf2]',
-          )}
-        >
-          <PersonStanding className="h-3 w-3 shrink-0" />
-          <span>{activePreset.label}</span>
-          {side === 'top' ? (
-            <ChevronUp
+      <Tooltip open={open ? false : undefined}>
+        <PopoverTrigger asChild>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Pose selector: ${activePreset.label}`}
               className={cn(
-                'h-2.5 w-2.5 opacity-70 transition-transform',
-                open && 'rotate-180',
+                'flex h-6 items-center gap-1 rounded-[4px] px-2 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0',
+                open || !isDefault
+                  ? 'bg-[#262c36] text-[#a3e635]'
+                  : 'text-[#c5ccd7] hover:bg-[#242931] hover:text-[#e8ecf2]',
               )}
-            />
-          ) : (
-            <ChevronDown
-              className={cn(
-                'h-2.5 w-2.5 opacity-70 transition-transform',
-                open && 'rotate-180',
+            >
+              <PersonStanding className="h-3 w-3 shrink-0" />
+              <span>{activePreset.label}</span>
+              {side === 'top' ? (
+                <ChevronUp
+                  className={cn(
+                    'h-2.5 w-2.5 opacity-70 transition-transform',
+                    open && 'rotate-180',
+                  )}
+                />
+              ) : (
+                <ChevronDown
+                  className={cn(
+                    'h-2.5 w-2.5 opacity-70 transition-transform',
+                    open && 'rotate-180',
+                  )}
+                />
               )}
-            />
-          )}
-        </button>
-      </PopoverTrigger>
+            </button>
+          </TooltipTrigger>
+        </PopoverTrigger>
+        <TooltipContent side={side}>
+          <TooltipLabel label="Change Character Pose" description={`Current: ${activePreset.label}`} />
+        </TooltipContent>
+      </Tooltip>
 
       <PopoverContent
         side={side}
@@ -181,25 +188,30 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
                 {group.poses.map((preset) => {
                   const selected = preset.id === currentPoseId;
                   return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => handleSelect(preset.id)}
-                      aria-pressed={selected}
-                      aria-label={`${group.label} ${preset.label} pose`}
-                      title={`${preset.label} — ${preset.description}`}
-                      className={cn(
-                        'flex flex-col items-center gap-0.5 rounded-[5px] border px-0.5 py-1 transition-colors',
-                        selected
-                          ? 'border-[#84cc16]/75 bg-[#84cc16]/14 text-[#a3e635]'
-                          : 'border-[#252a33] bg-[#12151a] text-[#98a2b1] hover:border-[#3a4250] hover:bg-[#1c2128] hover:text-[#e8ecf2]',
-                      )}
-                    >
-                      <PoseThumbnail poseId={preset.id} model={model} active={selected} />
-                      <span className="w-full truncate text-center text-[9px] font-medium leading-tight">
-                        {preset.label}
-                      </span>
-                    </button>
+                    <Tooltip key={preset.id}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={() => handleSelect(preset.id)}
+                          aria-pressed={selected}
+                          aria-label={`${group.label} ${preset.label} pose`}
+                          className={cn(
+                            'flex flex-col items-center gap-0.5 rounded-[5px] border px-0.5 py-1 transition-colors',
+                            selected
+                              ? 'border-[#84cc16]/75 bg-[#84cc16]/14 text-[#a3e635]'
+                              : 'border-[#252a33] bg-[#12151a] text-[#98a2b1] hover:border-[#3a4250] hover:bg-[#1c2128] hover:text-[#e8ecf2]',
+                          )}
+                        >
+                          <PoseThumbnail poseId={preset.id} model={model} active={selected} />
+                          <span className="w-full truncate text-center text-[9px] font-medium leading-tight">
+                            {preset.label}
+                          </span>
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        <TooltipLabel label={preset.label} description={preset.description} />
+                      </TooltipContent>
+                    </Tooltip>
                   );
                 })}
               </div>

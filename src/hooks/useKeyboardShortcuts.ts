@@ -8,6 +8,7 @@ import type { ToolId } from '../types/skin';
 interface ShortcutHandlers {
   onImport: () => void;
   onExport: () => void;
+  onSaveProject?: () => void;
 }
 
 const KEY_TO_TOOL: Record<string, ToolId> = {
@@ -33,7 +34,7 @@ const KEY_TO_TOOL: Record<string, ToolId> = {
   v: 'move',
 };
 
-export function useKeyboardShortcuts({ onImport, onExport }: ShortcutHandlers) {
+export function useKeyboardShortcuts({ onImport, onExport, onSaveProject }: ShortcutHandlers) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -74,7 +75,11 @@ export function useKeyboardShortcuts({ onImport, onExport }: ShortcutHandlers) {
 
       if (mod && key === 's') {
         e.preventDefault();
-        onExport();
+        if (e.shiftKey || !onSaveProject) {
+          onExport();
+        } else {
+          onSaveProject();
+        }
         return;
       }
 
@@ -121,10 +126,10 @@ export function useKeyboardShortcuts({ onImport, onExport }: ShortcutHandlers) {
           toolStore.toggleMirror();
           break;
         case '1':
-          useSkinStore.getState().toggleLayerVisibility('base');
+          useSkinStore.getState().setActiveUvRegion('base');
           break;
         case '2':
-          useSkinStore.getState().toggleLayerVisibility('outer');
+          useSkinStore.getState().setActiveUvRegion('outer');
           break;
         case '[':
           toolStore.setBrushSize(
@@ -158,5 +163,5 @@ export function useKeyboardShortcuts({ onImport, onExport }: ShortcutHandlers) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onImport, onExport]);
+  }, [onImport, onExport, onSaveProject]);
 }

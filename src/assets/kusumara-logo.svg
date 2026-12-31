@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="k-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222731" />
+      <stop offset="100%" stop-color="#13161b" />
+    </linearGradient>
+    <linearGradient id="k-spine" x1="14" y1="13" x2="25" y2="51" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a3e635" />
+      <stop offset="100%" stop-color="#65a30d" />
+    </linearGradient>
+    <linearGradient id="k-upper" x1="27" y1="22" x2="40" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bef264" />
+      <stop offset="100%" stop-color="#84cc16" />
+    </linearGradient>
+    <linearGradient id="k-lower" x1="28" y1="33" x2="50" y2="51" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#84cc16" />
+      <stop offset="100%" stop-color="#4d7c0f" />
+    </linearGradient>
+    <linearGradient id="k-pixel" x1="39" y1="12" x2="51" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ecfccb" />
+      <stop offset="55%" stop-color="#bef264" />
+      <stop offset="100%" stop-color="#84cc16" />
+    </linearGradient>
+  </defs>
+
+  <!-- Dark graphite rounded voxel container -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#k-bg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" stroke="#303846" stroke-width="1.5" />
+
+  <!-- K Spine (vertical voxel bar) -->
+  <rect x="13.5" y="13" width="11" height="38" rx="2.5" fill="url(#k-spine)" />
+
+  <!-- K Upper Arm (clean diagonal leading toward the floating outer pixel) -->
+  <path
+    d="M27 25.5 C27 24.8 27.3 24.2 27.9 23.8 L34.6 19.6 C35.8 18.8 37.3 19.7 37.3 21.1 V24.5 L34.5 29.8 C34.1 30.5 33.4 31 32.5 31 H27 V25.5 Z"
+    fill="url(#k-upper)"
+  />
+
+  <!-- K Lower Diagonal Arm (anchored depth facet) -->
+  <path
+    d="M27 33.5 H36.4 C37.2 33.5 38 33.9 38.5 34.5 L49.6 47.6 C50.7 48.9 49.8 51 48 51 H38.8 C38 51 37.3 50.6 36.8 50 L27 38.4 V33.5 Z"
+    fill="url(#k-lower)"
+  />
+
+  <!-- Floating Outer-Layer Pixel Voxel (skin-editing motif) -->
+  <rect x="39" y="12" width="12.5" height="12.5" rx="2.5" fill="url(#k-pixel)" />
+  <rect x="41.2" y="14.2" width="4" height="4" rx="1" fill="#ffffff" fill-opacity="0.45" />
+</svg>

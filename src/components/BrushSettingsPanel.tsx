@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Slider } from './ui/slider';
 import { Switch } from './ui/switch';
+import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { useToolStore } from '../stores/toolStore';
 import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import { BUILTIN_TEXTURE_PATTERNS } from '../engine/advancedBrushes';
@@ -924,34 +925,48 @@ export const BrushSettingsPanel: React.FC<{
 
           {mirror.enabled && (
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setMirrorHorizontal(!mirror.horizontal)}
-                aria-pressed={mirror.horizontal}
-                title="Horizontal Symmetry (Left <-> Right)"
-                className={cn(
-                  'h-6 w-6 rounded-[4px] border text-[10px] font-semibold',
-                  mirror.horizontal
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#687382]',
-                )}
-              >
-                H
-              </button>
-              <button
-                type="button"
-                onClick={() => setMirrorVertical(!mirror.vertical)}
-                aria-pressed={mirror.vertical}
-                title="Vertical Symmetry (Top <-> Bottom)"
-                className={cn(
-                  'h-6 w-6 rounded-[4px] border text-[10px] font-semibold',
-                  mirror.vertical
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#687382]',
-                )}
-              >
-                V
-              </button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setMirrorHorizontal(!mirror.horizontal)}
+                    aria-pressed={mirror.horizontal}
+                    aria-label="Horizontal symmetry (left to right)"
+                    className={cn(
+                      'h-6 w-6 rounded-[4px] border text-[10px] font-semibold',
+                      mirror.horizontal
+                        ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#687382]',
+                    )}
+                  >
+                    H
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel label="Horizontal Symmetry" description="Mirror left ↔ right" />
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setMirrorVertical(!mirror.vertical)}
+                    aria-pressed={mirror.vertical}
+                    aria-label="Vertical symmetry (top to bottom)"
+                    className={cn(
+                      'h-6 w-6 rounded-[4px] border text-[10px] font-semibold',
+                      mirror.vertical
+                        ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#687382]',
+                    )}
+                  >
+                    V
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel label="Vertical Symmetry" description="Mirror top ↕ bottom" />
+                </TooltipContent>
+              </Tooltip>
             </div>
           )}
         </div>
@@ -1000,16 +1015,22 @@ export const BrushSettingsPanel: React.FC<{
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7b8594]">
             Brush Presets
           </span>
-          <button
-            type="button"
-            onClick={() => restoreDefaultToolSettings(tool, pane)}
-            aria-label={`Restore default ${cap.label} settings`}
-            title="Restore default settings for this tool"
-            className="flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>Reset</span>
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => restoreDefaultToolSettings(tool, pane)}
+                aria-label={`Restore default ${cap.label} settings`}
+                className="flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <TooltipLabel label="Restore default settings for this tool" />
+            </TooltipContent>
+          </Tooltip>
         </div>
 
         {panePresets.length > 0 && (
@@ -1085,36 +1106,54 @@ export const BrushSettingsPanel: React.FC<{
 
             {activePreset && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPresetNameInput(activePreset.name);
-                    setPresetMode('rename');
-                  }}
-                  aria-label="Rename brush preset"
-                  title="Rename preset"
-                  className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
-                >
-                  <PencilLine className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => duplicateBrushPreset(activePreset.id, pane)}
-                  aria-label="Duplicate brush preset"
-                  title="Duplicate preset"
-                  className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
-                >
-                  <Copy className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteBrushPreset(activePreset.id)}
-                  aria-label="Delete brush preset"
-                  title="Delete preset"
-                  className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#fca5a5]"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPresetNameInput(activePreset.name);
+                        setPresetMode('rename');
+                      }}
+                      aria-label="Rename brush preset"
+                      className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
+                    >
+                      <PencilLine className="h-3 w-3" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <TooltipLabel label="Rename Preset" />
+                  </TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => duplicateBrushPreset(activePreset.id, pane)}
+                      aria-label="Duplicate brush preset"
+                      className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <TooltipLabel label="Duplicate Preset" />
+                  </TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => deleteBrushPreset(activePreset.id)}
+                      aria-label="Delete brush preset"
+                      className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#fca5a5]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <TooltipLabel label="Delete Preset" />
+                  </TooltipContent>
+                </Tooltip>
               </>
             )}
           </div>
