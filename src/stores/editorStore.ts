@@ -1,0 +1,195 @@
+import { create } from 'zustand';
+import type {
+  BackgroundPreset,
+  BodyPartId,
+  BodyPartVisibility,
+  CameraViewPreset,
+  CharacterPose,
+  LightingPreset,
+  LightingSettings,
+  Viewport2dMode,
+  ViewportInteractionMode,
+  ViewportSettings,
+  WorkspaceLayout,
+  WorkspacePaneId,
+} from '../types/skin';
+import {
+  createAllPartsVisibility,
+  createDefaultPartVisibility,
+} from '../engine/partVisibility';
+import {
+  DEFAULT_LIGHTING_SETTINGS,
+  DEFAULT_VIEWPORT_SETTINGS,
+} from '../engine/defaults';
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'neutral' | 'success' | 'error';
+}
+
+interface EditorStoreState {
+  layout: WorkspaceLayout;
+  activePane: WorkspacePaneId;
+
+  // 2D Texture Pane View State
+  zoom2d: number;
+  mode2d: Viewport2dMode;
+  fit2dSeq: number;
+  showPixelGrid2d: boolean;
+  showRegionOutlines2d: boolean;
+  showRegionLabels2d: boolean;
+  activeBodyPart: BodyPartId | null;
+
+  // 3D Character Pane View State
+  lighting: LightingSettings;
+  viewport: ViewportSettings;
+  partVisibility: BodyPartVisibility;
+  cameraRequest: { preset: CameraViewPreset; seq: number };
+  zoom3dRequest: { factor: number; seq: number };
+
+  // Global Modals & Feedback
+  showNewSkinDialog: boolean;
+  showImportDialog: boolean;
+  showExportDialog: boolean;
+  toast: ToastMessage | null;
+
+  setLayout: (layout: WorkspaceLayout) => void;
+  setActivePane: (pane: WorkspacePaneId) => void;
+
+  setZoom2d: (zoom: number) => void;
+  stepZoom2d: (delta: number) => void;
+  setMode2d: (mode: Viewport2dMode) => void;
+  requestFit2d: () => void;
+  togglePixelGrid2d: () => void;
+  toggleRegionOutlines2d: () => void;
+  toggleRegionLabels2d: () => void;
+  setActiveBodyPart: (part: BodyPartId | null) => void;
+
+  setLightingPreset: (preset: LightingPreset) => void;
+  updateLighting: (partial: Partial<LightingSettings>) => void;
+
+  updateViewport: (partial: Partial<ViewportSettings>) => void;
+  setBackgroundPreset: (preset: BackgroundPreset) => void;
+  setInteractionMode: (mode: ViewportInteractionMode) => void;
+  setPose: (pose: CharacterPose) => void;
+  togglePartVisibility: (part: BodyPartId) => void;
+  showAllParts: () => void;
+  hideAllParts: () => void;
+
+  requestCameraView: (preset: CameraViewPreset) => void;
+  requestZoom3d: (factor: number) => void;
+
+  setShowNewSkinDialog: (open: boolean) => void;
+  setShowImportDialog: (open: boolean) => void;
+  setShowExportDialog: (open: boolean) => void;
+
+  showToast: (text: string, tone?: 'neutral' | 'success' | 'error') => void;
+  clearToast: () => void;
+}
+
+let toastTimer: number | null = null;
+let nextToastId = 1;
+
+export const useEditorStore = create<EditorStoreState>((set) => ({
+  layout: 'split',
+  activePane: '3d',
+
+  zoom2d: 7,
+  mode2d: 'tool',
+  fit2dSeq: 0,
+  showPixelGrid2d: true,
+  showRegionOutlines2d: true,
+  showRegionLabels2d: false,
+  activeBodyPart: null,
+
+  lighting: { ...DEFAULT_LIGHTING_SETTINGS },
+  viewport: { ...DEFAULT_VIEWPORT_SETTINGS },
+  partVisibility: createDefaultPartVisibility(),
+  cameraRequest: { preset: 'default', seq: 0 },
+  zoom3dRequest: { factor: 1, seq: 0 },
+
+  showNewSkinDialog: false,
+  showImportDialog: false,
+  showExportDialog: false,
+  toast: null,
+
+  setLayout: (layout) => set({ layout }),
+  setActivePane: (activePane) => set({ activePane }),
+
+  setZoom2d: (zoom) => set({ zoom2d: Math.max(2, Math.min(20, zoom)) }),
+  stepZoom2d: (delta) => set((s) => ({ zoom2d: Math.max(2, Math.min(20, s.zoom2d + delta)) })),
+  setMode2d: (mode2d) => set({ mode2d }),
+  requestFit2d: () => set((s) => ({ fit2dSeq: s.fit2dSeq + 1 })),
+  togglePixelGrid2d: () => set((s) => ({ showPixelGrid2d: !s.showPixelGrid2d })),
+  toggleRegionOutlines2d: () => set((s) => ({ showRegionOutlines2d: !s.showRegionOutlines2d })),
+  toggleRegionLabels2d: () => set((s) => ({ showRegionLabels2d: !s.showRegionLabels2d })),
+  setActiveBodyPart: (activeBodyPart) => set({ activeBodyPart }),
+
+  setLightingPreset: (preset) =>
+    set((s) => ({
+      lighting: { ...s.lighting, preset },
+    })),
+
+  updateLighting: (partial) =>
+    set((s) => ({
+      lighting: { ...s.lighting, ...partial },
+    })),
+
+  updateViewport: (partial) =>
+    set((s) => ({
+      viewport: { ...s.viewport, ...partial },
+    })),
+
+  setBackgroundPreset: (backgroundPreset) =>
+    set((s) => ({
+      viewport: { ...s.viewport, backgroundPreset },
+    })),
+
+  setInteractionMode: (interactionMode) =>
+    set((s) => ({
+      viewport: { ...s.viewport, interactionMode },
+    })),
+
+  setPose: (pose) =>
+    set((s) => ({
+      viewport: { ...s.viewport, pose },
+    })),
+
+  togglePartVisibility: (part) =>
+    set((s) => ({
+      partVisibility: {
+        ...s.partVisibility,
+        [part]: !s.partVisibility[part],
+      },
+    })),
+
+  showAllParts: () => set({ partVisibility: createAllPartsVisibility(true) }),
+
+  hideAllParts: () => set({ partVisibility: createAllPartsVisibility(false) }),
+
+  requestCameraView: (preset) =>
+    set((s) => ({
+      cameraRequest: { preset, seq: s.cameraRequest.seq + 1 },
+    })),
+
+  requestZoom3d: (factor) =>
+    set((s) => ({
+      zoom3dRequest: { factor, seq: s.zoom3dRequest.seq + 1 },
+    })),
+
+  setShowNewSkinDialog: (showNewSkinDialog) => set({ showNewSkinDialog }),
+  setShowImportDialog: (showImportDialog) => set({ showImportDialog }),
+  setShowExportDialog: (showExportDialog) => set({ showExportDialog }),
+
+  showToast: (text, tone = 'neutral') => {
+    if (toastTimer) window.clearTimeout(toastTimer);
+    const id = nextToastId++;
+    set({ toast: { id, text, tone } });
+    toastTimer = window.setTimeout(() => {
+      set((s) => (s.toast?.id === id ? { toast: null } : s));
+    }, 2800);
+  },
+
+  clearToast: () => set({ toast: null }),
+}));

@@ -1,0 +1,1054 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Blend,
+  Brush,
+  Eraser,
+  Eye,
+  EyeOff,
+  Grid3x3,
+  Hand,
+  Layers,
+  Maximize2,
+  MousePointer2,
+  Paintbrush,
+  Pencil,
+  Pipette,
+  RotateCcw,
+  SlidersHorizontal,
+  Stamp,
+  SunMoon,
+  Users,
+  ZoomIn,
+} from 'lucide-react';
+import { SkinRenderer, type HoverCursorOptions, type PickResult } from '../engine/SkinRenderer';
+import { interpolate3DStroke, type Stroke3DSample } from '../engine/stroke3d';
+import { hexToRgba, rgbToHex } from '../engine/colorUtils';
+import { getPixel } from '../engine/SkinTexture';
+import { BrushStrokeSession } from '../engine/brushStrokeRunner';
+import { TOOL_CAPABILITIES } from '../engine/brushPresets';
+import { TOOLS_3D, isToolSupportedIn3D } from '../engine/workspaceTools';
+import { countVisibleParts } from '../engine/partVisibility';
+import { DEFAULT_POSE_ID } from '../engine/poses';
+import { useSkinStore, skinBuffers } from '../stores/skinStore';
+import { useToolStore } from '../stores/toolStore';
+import { useEditorStore } from '../stores/editorStore';
+import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/skin';
+import { cn } from '../lib/utils';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { PaneColorPickerButton } from './PaneColorPickerButton';
+import { BrushSettingsPanel } from './BrushSettingsPanel';
+import { PoseSelector } from './PoseSelector';
+import { LayerPanel } from './LayerPanel';
+import { PartsVisibilityPanel } from './PartsVisibilityPanel';
+import { ViewSettingsPanel } from './ViewSettingsPanel';
+
+interface Tool3DMeta {
+  id: ToolId;
+  label: string;
+  shortcut: string;
+  icon: React.ReactNode;
+}
+
+const TOOL_3D_META: Record<string, Tool3DMeta> = {
+  pencil: { id: 'pencil', label: 'Pencil', shortcut: 'P', icon: <Pencil className="h-3.5 w-3.5" /> },
+  brush: { id: 'brush', label: 'Brush', shortcut: 'B', icon: <Brush className="h-3.5 w-3.5" /> },
+  eraser: { id: 'eraser', label: 'Eraser', shortcut: 'E', icon: <Eraser className="h-3.5 w-3.5" /> },
+  eyedropper: { id: 'eyedropper', label: 'Eyedropper', shortcut: 'I', icon: <Pipette className="h-3.5 w-3.5" /> },
+  clone: { id: 'clone', label: 'Clone', shortcut: 'C', icon: <Stamp className="h-3.5 w-3.5" /> },
+  shading: { id: 'shading', label: 'Shading', shortcut: 'H', icon: <SunMoon className="h-3.5 w-3.5" /> },
+  blend: { id: 'blend', label: 'Color Blend', shortcut: 'U', icon: <Blend className="h-3.5 w-3.5" /> },
+};
+
+const INTERACTION_MODES: Array<{
+  id: ViewportInteractionMode;
+  label: string;
+  title: string;
+  icon: React.ReactNode;
+}> = [
+  { id: 'orbit', label: 'Orbit', title: 'Drag to orbit around character', icon: <MousePointer2 className="h-3 w-3" /> },
+  { id: 'pan', label: 'Pan', title: 'Drag to pan 3D camera view', icon: <Hand className="h-3 w-3" /> },
+  { id: 'zoom', label: 'Zoom', title: 'Drag vertically to zoom 3D view', icon: <ZoomIn className="h-3 w-3" /> },
+  { id: 'paint', label: 'Paint 3D', title: 'Paint directly on the 3D character', icon: <Paintbrush className="h-3 w-3" /> },
+];
+
+const LIGHTING_SHORT_LABEL = {
+  flat: 'Flat',
+  soft: 'Soft',
+  directional: 'Dir',
+} as const;
+
+function getCursorOptions(): HoverCursorOptions {
+  const toolState = useToolStore.getState();
+  const tool = isToolSupportedIn3D(toolState.activeTool3d) ? toolState.activeTool3d : 'pencil';
+  const cap = TOOL_CAPABILITIES[tool];
+  const toolMode: HoverCursorOptions['toolMode'] =
+    tool === 'eraser' ? 'erase' : tool === 'eyedropper' ? 'eyedropper' : 'paint';
+  const settings = toolState.settingsByTool[tool];
+  const size = cap?.hasSize ? settings.brushSize : 1;
+  return {
+    brushSize: size,
+    colorHex: toolState.primaryColor,
+    toolMode,
+    tool,
+  };
+}
+
+export const SkinViewport: React.FC = () => {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const rendererRef = useRef<SkinRenderer | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const paintingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const lastHitRef = useRef<Stroke3DSample | null>(null);
+  const lastPointerPosRef = useRef<{ x: number; y: number; altKey: boolean } | null>(null);
+  const strokeSessionRef = useRef<BrushStrokeSession | null>(null);
+  const strokeLayerRef = useRef<'base' | 'outer'>('base');
+  const strokeToolRef = useRef<ToolId>('pencil');
+  const rightClickRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+
+  const model = useSkinStore((s) => s.model);
+  const format = useSkinStore((s) => s.format);
+  const activeLayer = useSkinStore((s) => s.activeLayer);
+  const layers = useSkinStore((s) => s.layers);
+  const textureVersion = useSkinStore((s) => s.textureVersion);
+  const setModel = useSkinStore((s) => s.setModel);
+  const setActiveLayer = useSkinStore((s) => s.setActiveLayer);
+  const toggleLayerVisibility = useSkinStore((s) => s.toggleLayerVisibility);
+
+  const activeTool3d = useToolStore((s) => s.activeTool3d);
+  const toolSettings3d = useToolStore((s) => s.settingsByTool[s.activeTool3d]);
+  const primaryColor = useToolStore((s) => s.primaryColor);
+  const cloneSource = useToolStore((s) => s.cloneSource);
+  const clonePickingPane = useToolStore((s) => s.clonePickingPane);
+  const setTool3d = useToolStore((s) => s.setTool3d);
+
+  const activePane = useEditorStore((s) => s.activePane);
+  const viewport = useEditorStore((s) => s.viewport);
+  const partVisibility = useEditorStore((s) => s.partVisibility);
+  const lighting = useEditorStore((s) => s.lighting);
+  const cameraRequest = useEditorStore((s) => s.cameraRequest);
+  const zoom3dRequest = useEditorStore((s) => s.zoom3dRequest);
+  const setActivePane = useEditorStore((s) => s.setActivePane);
+  const setInteractionMode = useEditorStore((s) => s.setInteractionMode);
+  const setPose = useEditorStore((s) => s.setPose);
+  const updateViewport = useEditorStore((s) => s.updateViewport);
+  const requestCameraView = useEditorStore((s) => s.requestCameraView);
+
+  const visiblePartsCount = countVisibleParts(partVisibility);
+  const activeCap3d = TOOL_CAPABILITIES[activeTool3d];
+  const isDefaultPose = viewport.pose === DEFAULT_POSE_ID;
+
+  // Initialize WebGL renderer once
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const renderer = new SkinRenderer(container);
+    rendererRef.current = renderer;
+
+    const skinState = useSkinStore.getState();
+    const editorState = useEditorStore.getState();
+    const toolState = useToolStore.getState();
+    renderer.updateSkinBuffers(
+      skinBuffers.base,
+      skinBuffers.outer,
+      skinState.format,
+      skinState.model,
+      skinState.layers.base.visible,
+      skinState.layers.base.opacity,
+      skinState.layers.outer.visible,
+      skinState.layers.outer.opacity,
+    );
+    renderer.updateLighting(editorState.lighting);
+    renderer.updateViewportSettings(editorState.viewport, skinState.activeLayer);
+    renderer.setPartVisibility(editorState.partVisibility);
+    renderer.setCloneSourceMarker(
+      toolState.activeTool3d === 'clone' || toolState.clonePickingPane === '3d'
+        ? toolState.cloneSource
+        : null,
+    );
+
+    return () => {
+      renderer.dispose();
+      rendererRef.current = null;
+    };
+  }, []);
+
+  // Push texture buffer and layer visibility updates without rebuilding the 3D scene
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.updateSkinBuffers(
+      skinBuffers.base,
+      skinBuffers.outer,
+      format,
+      model,
+      layers.base.visible,
+      layers.base.opacity,
+      layers.outer.visible,
+      layers.outer.opacity,
+    );
+  }, [
+    textureVersion,
+    format,
+    model,
+    layers.base.visible,
+    layers.base.opacity,
+    layers.outer.visible,
+    layers.outer.opacity,
+  ]);
+
+  // Sync Clone source marker on 3D character when active
+  useEffect(() => {
+    rendererRef.current?.setCloneSourceMarker(
+      activeTool3d === 'clone' || clonePickingPane === '3d' ? cloneSource : null,
+    );
+  }, [cloneSource, activeTool3d, clonePickingPane, model, format, layers, partVisibility]);
+
+  // Sync lighting settings
+  useEffect(() => {
+    rendererRef.current?.updateLighting(lighting);
+  }, [lighting]);
+
+  // Sync viewport settings & active layer for raycasting + navigation adapter
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.updateViewportSettings(viewport, activeLayer);
+    if (!paintingRef.current) {
+      renderer.setOrbitEnabled(true);
+    }
+    if (viewport.interactionMode !== 'paint') {
+      renderer.hideHoverMarker();
+    }
+  }, [viewport, activeLayer]);
+
+  // Sync independent body part visibility immediately
+  useEffect(() => {
+    rendererRef.current?.setPartVisibility(partVisibility);
+  }, [partVisibility]);
+
+  // Terminate any active 3D stroke if mode, tool, layer, model, format, or visibility changes mid-stroke
+  const finishStrokeRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (paintingRef.current) {
+      finishStrokeRef.current();
+    }
+  }, [
+    viewport.interactionMode,
+    activeLayer,
+    activeTool3d,
+    model,
+    format,
+    layers.base.visible,
+    layers.outer.visible,
+    partVisibility,
+  ]);
+
+  // Refresh brush cursor immediately when tool, size, color, or active layer/part visibility changes while hovering
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    const last = lastPointerPosRef.current;
+    if (!renderer || !last || paintingRef.current) return;
+    if (viewport.interactionMode === 'paint' || last.altKey) {
+      const opts = getCursorOptions();
+      if (last.altKey && opts.tool !== 'clone') opts.toolMode = 'eyedropper';
+      renderer.updateHoverCursor(last.x, last.y, opts);
+    }
+  }, [
+    activeTool3d,
+    primaryColor,
+    toolSettings3d.brushSize,
+    activeLayer,
+    layers.base.visible,
+    layers.outer.visible,
+    partVisibility,
+    viewport.interactionMode,
+  ]);
+
+  // Camera view preset triggers
+  useEffect(() => {
+    if (cameraRequest.seq === 0) return;
+    rendererRef.current?.setCameraPreset(cameraRequest.preset);
+  }, [cameraRequest]);
+
+  // Zoom button triggers
+  useEffect(() => {
+    if (zoom3dRequest.seq === 0) return;
+    rendererRef.current?.zoomBy(zoom3dRequest.factor);
+  }, [zoom3dRequest]);
+
+  const sampleEyedropperAt = (clientX: number, clientY: number) => {
+    const renderer = rendererRef.current;
+    if (!renderer) return false;
+    const hit = renderer.pickPixel(clientX, clientY, false);
+    if (!hit) return false;
+    const skinState = useSkinStore.getState();
+    const toolState = useToolStore.getState();
+    const sample = getPixel(skinBuffers[hit.layer], skinState.format, hit.x, hit.y);
+    if (sample.a > 0) {
+      const hex = rgbToHex(sample.r, sample.g, sample.b);
+      toolState.setPrimaryColor(hex, true);
+      useEditorStore
+        .getState()
+        .showToast(`Sampled ${hex.toUpperCase()} (${hit.layer === 'base' ? 'Inner' : 'Outer'})`);
+      return true;
+    }
+    return false;
+  };
+
+  const paintAtHit = (hit: PickResult, isStart: boolean) => {
+    const skinState = useSkinStore.getState();
+    const session = strokeSessionRef.current;
+    if (!session) return;
+
+    const prevSample = isStart ? null : lastHitRef.current;
+    const result = interpolate3DStroke(
+      prevSample,
+      hit,
+      skinState.model,
+      skinState.format,
+    );
+
+    let changed = false;
+    for (const segment of result.segments) {
+      let pts = segment.pixels;
+      if (
+        prevSample &&
+        pts.length > 1 &&
+        pts[0].x === prevSample.x &&
+        pts[0].y === prevSample.y
+      ) {
+        pts = pts.slice(1);
+      }
+      if (pts.length > 0 && session.step(pts, segment.faceRect, segment.face)) {
+        changed = true;
+      }
+    }
+
+    lastHitRef.current = result.segments.length > 0 ? hit : null;
+
+    if (changed) {
+      rendererRef.current?.updateSkinBuffers(
+        skinBuffers.base,
+        skinBuffers.outer,
+        skinState.format,
+        skinState.model,
+        skinState.layers.base.visible,
+        skinState.layers.base.opacity,
+        skinState.layers.outer.visible,
+        skinState.layers.outer.opacity,
+      );
+      skinState.bumpTextureVersion();
+    }
+  };
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+
+    const releaseCaptureSafe = (pointerId: number | null) => {
+      if (pointerId === null) return;
+      try {
+        if (el.hasPointerCapture(pointerId)) {
+          el.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore capture release errors on synthetic or detached pointers
+      }
+    };
+
+    const finishStroke = () => {
+      if (
+        !paintingRef.current &&
+        lastHitRef.current === null &&
+        activePointerIdRef.current === null
+      ) {
+        return;
+      }
+      const capturedId = activePointerIdRef.current;
+      paintingRef.current = false;
+      activePointerIdRef.current = null;
+      lastHitRef.current = null;
+      releaseCaptureSafe(capturedId);
+
+      const skinState = useSkinStore.getState();
+      const toolState = useToolStore.getState();
+
+      const session = strokeSessionRef.current;
+      strokeSessionRef.current = null;
+      if (session) {
+        session.finish();
+        const changes = session.getChanges();
+        if (changes.length > 0) {
+          const cap = TOOL_CAPABILITIES[strokeToolRef.current];
+          skinState.commitHistory(
+            `3D ${cap?.label ?? 'Paint'}`,
+            strokeLayerRef.current,
+            changes,
+          );
+          skinState.bumpTextureVersion();
+          if (
+            strokeToolRef.current !== 'eraser' &&
+            strokeToolRef.current !== 'blend' &&
+            strokeToolRef.current !== 'shading'
+          ) {
+            toolState.addRecentColor(toolState.primaryColor);
+          }
+        }
+      }
+      rendererRef.current?.setOrbitEnabled(true);
+    };
+
+    finishStrokeRef.current = finishStroke;
+
+    const onPointerDown = (e: PointerEvent) => {
+      const renderer = rendererRef.current;
+      if (!renderer) return;
+
+      const editorState = useEditorStore.getState();
+      editorState.setActivePane('3d');
+
+      if (e.button === 2) {
+        rightClickRef.current = { x: e.clientX, y: e.clientY, active: true };
+        return;
+      }
+
+      if (e.button !== 0) return;
+
+      const toolState = useToolStore.getState();
+      const skinState = useSkinStore.getState();
+      const activeTool = toolState.activeTool3d;
+
+      // Clone source picking via Alt+Click or active Pick Source mode in 3D
+      if (activeTool === 'clone' && (e.altKey || toolState.clonePickingPane === '3d')) {
+        const hit = renderer.pickPixel(e.clientX, e.clientY, true);
+        if (hit) {
+          e.stopPropagation();
+          toolState.setCloneSource({
+            x: hit.x,
+            y: hit.y,
+            layer: hit.layer,
+            part: hit.part,
+            face: hit.face,
+          });
+          toolState.setClonePickingPane(null);
+          editorState.showToast(`3D Clone source set (${hit.x}, ${hit.y})`);
+        }
+        return;
+      }
+
+      // Alt + Left-click works as eyedropper across all 3D interaction modes
+      if (e.altKey) {
+        if (sampleEyedropperAt(e.clientX, e.clientY)) {
+          e.stopPropagation();
+        }
+        return;
+      }
+
+      if (editorState.viewport.interactionMode !== 'paint') return;
+      if (paintingRef.current) return;
+
+      if (activeTool === 'eyedropper') {
+        if (sampleEyedropperAt(e.clientX, e.clientY)) {
+          e.stopPropagation();
+        }
+        return;
+      }
+
+      if (!isToolSupportedIn3D(activeTool)) return;
+
+      if (!skinState.layers[skinState.activeLayer].visible) {
+        if (renderer.pickPixel(e.clientX, e.clientY, false)) {
+          const name = skinState.activeLayer === 'base' ? 'Inner Layer' : 'Outer Layer';
+          editorState.showToast(
+            `${name} is hidden — show it or select the other layer to paint in 3D`,
+          );
+        }
+        return;
+      }
+
+      const hit = renderer.pickPixel(e.clientX, e.clientY, true);
+      if (!hit) {
+        return;
+      }
+
+      if (activeTool === 'clone' && !toolState.cloneSource) {
+        editorState.showToast('Alt+Click character or press Pick Source to set clone origin');
+        return;
+      }
+
+      e.stopPropagation();
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture errors on synthetic pointers
+      }
+      renderer.setOrbitEnabled(false);
+
+      paintingRef.current = true;
+      activePointerIdRef.current = e.pointerId;
+      strokeLayerRef.current = skinState.activeLayer;
+      strokeToolRef.current = activeTool;
+      lastHitRef.current = null;
+
+      const cloneBuf = toolState.cloneSource
+        ? skinBuffers[toolState.cloneSource.layer]
+        : null;
+      strokeSessionRef.current = new BrushStrokeSession({
+        tool: activeTool,
+        startX: hit.x,
+        startY: hit.y,
+        primaryColorHex: toolState.primaryColor,
+        secondaryColorHex: toolState.secondaryColor,
+        settings: toolState.settingsByTool[activeTool],
+        paintCtx: {
+          buffer: skinBuffers[skinState.activeLayer],
+          format: skinState.format,
+          model: skinState.model,
+          layer: skinState.activeLayer,
+          mirror: toolState.mirror,
+          selection: toolState.selection,
+          bodyPartRestriction: editorState.activeBodyPart,
+        },
+        changeMap: new Map(),
+        cloneSource: toolState.cloneSource,
+        cloneSourceBuffer: cloneBuf,
+        face: hit.face,
+      });
+
+      renderer.updateHoverCursor(e.clientX, e.clientY, getCursorOptions());
+      paintAtHit(hit, true);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const renderer = rendererRef.current;
+      if (!renderer) return;
+
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY, altKey: e.altKey };
+
+      if (rightClickRef.current.active) {
+        const dist = Math.hypot(
+          e.clientX - rightClickRef.current.x,
+          e.clientY - rightClickRef.current.y,
+        );
+        if (dist > 4) {
+          rightClickRef.current.active = false;
+        }
+      }
+
+      if (paintingRef.current) {
+        if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        if ((e.buttons & 1) === 0) {
+          finishStroke();
+          return;
+        }
+
+        const hit = renderer.updateHoverCursor(e.clientX, e.clientY, getCursorOptions());
+        if (!hit) {
+          lastHitRef.current = null;
+          return;
+        }
+
+        paintAtHit(hit, lastHitRef.current === null);
+        return;
+      }
+
+      const mode = useEditorStore.getState().viewport.interactionMode;
+      if (mode === 'paint' || e.altKey) {
+        const opts = getCursorOptions();
+        if (e.altKey && opts.tool !== 'clone') opts.toolMode = 'eyedropper';
+        renderer.updateHoverCursor(e.clientX, e.clientY, opts);
+      } else {
+        renderer.hideHoverMarker();
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.button === 2 && rightClickRef.current.active) {
+        rightClickRef.current.active = false;
+        sampleEyedropperAt(e.clientX, e.clientY);
+        return;
+      }
+      rightClickRef.current.active = false;
+      if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+        return;
+      }
+      finishStroke();
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+        return;
+      }
+      rightClickRef.current.active = false;
+      lastHitRef.current = null;
+      finishStroke();
+    };
+
+    const onLostPointerCapture = () => {
+      if (paintingRef.current) {
+        finishStroke();
+      }
+    };
+
+    const onPointerLeave = () => {
+      lastPointerPosRef.current = null;
+      rightClickRef.current.active = false;
+      rendererRef.current?.hideHoverMarker();
+      if (paintingRef.current) {
+        lastHitRef.current = null;
+        finishStroke();
+      }
+    };
+
+    const onWindowBlur = () => {
+      rightClickRef.current.active = false;
+      lastHitRef.current = null;
+      if (paintingRef.current) {
+        finishStroke();
+      }
+    };
+
+    el.addEventListener('pointerdown', onPointerDown, true);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', onPointerCancel);
+    el.addEventListener('lostpointercapture', onLostPointerCapture);
+    el.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('blur', onWindowBlur);
+
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDown, true);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('pointercancel', onPointerCancel);
+      el.removeEventListener('lostpointercapture', onLostPointerCapture);
+      el.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('blur', onWindowBlur);
+      finishStroke();
+    };
+  }, []);
+
+  const handleSelect3DTool = (toolId: ToolId) => {
+    setActivePane('3d');
+    setTool3d(toolId);
+    setInteractionMode('paint');
+  };
+
+  return (
+    <section
+      aria-label="3D Character Preview"
+      data-pane="3d"
+      data-pane-active={activePane === '3d'}
+      onPointerDown={() => setActivePane('3d')}
+      onContextMenu={(e) => e.preventDefault()}
+      className="relative flex h-full w-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#121417]"
+    >
+      {/* Dedicated 3D Top Toolbar */}
+      <div
+        data-toolbar="3d"
+        className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
+      >
+        {/* Navigation & Paint Mode */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            role="group"
+            aria-label="3D viewport interaction mode"
+            className="flex items-center rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5"
+          >
+            {INTERACTION_MODES.map((m) => {
+              const active = viewport.interactionMode === m.id;
+              return (
+                <Tooltip key={m.id}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-mode-3d={m.id}
+                      onClick={() => {
+                        setActivePane('3d');
+                        setInteractionMode(m.id);
+                      }}
+                      aria-pressed={active}
+                      aria-label={`3D ${m.label} mode`}
+                      className={cn(
+                        'flex h-6 items-center gap-1 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
+                        active
+                          ? m.id === 'paint'
+                            ? 'bg-[#84cc16]/20 text-[#a3e635]'
+                            : 'bg-[#262c36] text-[#e8ecf2]'
+                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      {m.icon}
+                      <span>{m.label}</span>
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{m.title}</TooltipContent>
+                </Tooltip>
+              );
+            })}
+          </div>
+
+          <div className="h-4 w-px bg-[#2b303a] shrink-0" />
+
+          {/* Strictly the 7 3D Painting Tools */}
+          <div
+            role="group"
+            aria-label="3D painting tools"
+            className="flex items-center gap-0.5"
+          >
+            {TOOLS_3D.map((toolId) => {
+              const meta = TOOL_3D_META[toolId];
+              const isSelected = activeTool3d === toolId;
+              const isActivePaint =
+                isSelected && viewport.interactionMode === 'paint';
+              return (
+                <Tooltip key={toolId}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-tool-3d={toolId}
+                      onClick={() => handleSelect3DTool(toolId)}
+                      aria-label={`3D ${meta.label} (${meta.shortcut})`}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        'flex h-6 w-6 items-center justify-center rounded-[4px] border transition-colors',
+                        isActivePaint
+                          ? 'border-[#84cc16]/75 bg-[#84cc16]/18 text-[#a3e635]'
+                          : isSelected
+                            ? 'border-[#4a5568] bg-[#232832] text-[#e8ecf2]'
+                            : 'border-transparent text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      {meta.icon}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {meta.label} ({meta.shortcut})
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3D Contextual Brush Settings + Synchronized Color Picker */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-brush-settings-trigger="3d"
+                aria-label="3D tool settings"
+                aria-expanded={settingsOpen}
+                title={`Configure ${activeCap3d.label} for 3D painting`}
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                  settingsOpen
+                    ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                )}
+              >
+                <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                <span>{activeCap3d.label}</span>
+                {activeCap3d.hasSize && (
+                  <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
+                    {toolSettings3d.brushSize}px
+                  </span>
+                )}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="bottom"
+              align="end"
+              sideOffset={8}
+              data-brush-settings-popover="3d"
+              className="w-[272px] max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto p-3"
+            >
+              <div className="mb-2 flex items-center justify-between border-b border-[#262b34] pb-1.5">
+                <span className="text-[11px] font-semibold text-[#e8ecf2]">
+                  {activeCap3d.label}
+                </span>
+                <span className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#7b8594]">
+                  3D Tool
+                </span>
+              </div>
+              <BrushSettingsPanel pane="3d" tool={activeTool3d} />
+            </PopoverContent>
+          </Popover>
+
+          <PaneColorPickerButton pane="3d" side="bottom" align="end" compact />
+        </div>
+      </div>
+
+      {/* Unobstructed 3D WebGL Canvas */}
+      <div
+        className={cn(
+          'relative min-h-0 flex-1 overflow-hidden',
+          viewport.backgroundPreset === 'checker' ? 'checkerboard-dark' : 'bg-[#121417]',
+        )}
+      >
+        <div
+          ref={mountRef}
+          data-testid="skin-3d-canvas"
+          className={cn(
+            'absolute inset-0 h-full w-full',
+            viewport.interactionMode === 'paint'
+              ? 'cursor-crosshair'
+              : viewport.interactionMode === 'zoom'
+                ? 'cursor-ns-resize'
+                : 'cursor-grab active:cursor-grabbing',
+          )}
+        />
+      </div>
+
+      {/* Dedicated 3D Character & View Controls Dock */}
+      <div
+        data-dock="3d"
+        className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#2b303a] bg-[#16191e] px-2.5 py-1"
+      >
+        {/* Character Controls: Model, Pose, Layers, Body Parts */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Classic / Slim Model Switch */}
+          <div
+            role="group"
+            aria-label="Character model type"
+            className="flex items-center rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5"
+          >
+            {(['classic', 'slim'] as SkinModelType[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setModel(m)}
+                aria-pressed={model === m}
+                className={cn(
+                  'h-5 rounded-[3px] px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                  model === m
+                    ? 'bg-[#262c36] text-[#a3e635]'
+                    : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+                )}
+              >
+                {m === 'classic' ? 'Classic' : 'Slim'}
+              </button>
+            ))}
+          </div>
+
+          {/* Pose Selector + Reset Pose */}
+          <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
+            <PoseSelector side="top" />
+            {!isDefaultPose && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setPose(DEFAULT_POSE_ID)}
+                    aria-label="Reset character pose"
+                    className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>Reset Pose</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          {/* Inner / Outer Layer Quick Target & Popover */}
+          <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
+            {(['base', 'outer'] as const).map((layerId) => {
+              const layer = layers[layerId];
+              const isSelected = activeLayer === layerId;
+              const short = layerId === 'base' ? 'Inner' : 'Outer';
+              return (
+                <div key={layerId} className="flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => setActiveLayer(layerId)}
+                    aria-pressed={isSelected}
+                    title={`Target ${layer.name} for painting`}
+                    className={cn(
+                      'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      isSelected
+                        ? 'bg-[#262c36] text-[#a3e635]'
+                        : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+                    )}
+                  >
+                    {short}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleLayerVisibility(layerId)}
+                    aria-label={`${layer.visible ? 'Hide' : 'Show'} ${layer.name}`}
+                    aria-pressed={layer.visible}
+                    title={`${layer.visible ? 'Hide' : 'Show'} ${layer.name}`}
+                    className={cn(
+                      'flex h-5 w-5 items-center justify-center rounded-[3px] transition-colors',
+                      layer.visible
+                        ? 'text-[#a3e635] hover:bg-[#242931]'
+                        : 'text-[#5a6270] hover:bg-[#242931] hover:text-[#98a2b1]',
+                    )}
+                  >
+                    {layer.visible ? (
+                      <Eye className="h-3 w-3" />
+                    ) : (
+                      <EyeOff className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Layer opacity and clear settings"
+                  title="Layer opacity & management"
+                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                >
+                  <Layers className="h-3 w-3" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                className="w-[260px] max-w-[calc(100vw-24px)] p-2.5"
+              >
+                <div className="mb-2 border-b border-[#262b34] pb-1.5 text-[11px] font-semibold text-[#e8ecf2]">
+                  Skin Layers
+                </div>
+                <LayerPanel />
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* Individual Body Part Visibility Popover */}
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="Body part visibility controls"
+                title="Show or hide individual body parts"
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                  visiblePartsCount < 6
+                    ? 'border-[#84cc16]/60 bg-[#20261e] text-[#a3e635]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                )}
+              >
+                <Users className="h-3 w-3 shrink-0" />
+                <span>Parts</span>
+                <span className="font-[var(--font-mono)] text-[9px] tabular-nums text-[#8f98a6]">
+                  {visiblePartsCount}/6
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="center"
+              sideOffset={8}
+              className="w-[260px] max-w-[calc(100vw-24px)] p-2.5"
+            >
+              <div className="mb-2 border-b border-[#262b34] pb-1.5 text-[11px] font-semibold text-[#e8ecf2]">
+                Parts Visibility
+              </div>
+              <PartsVisibilityPanel />
+            </PopoverContent>
+          </Popover>
+        </div>
+
+        {/* 3D View Controls: 3D Pixel Grid, View/Lighting/Background/Camera Settings, Fit, Reset */}
+        <div className="flex items-center gap-1 shrink-0">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => updateViewport({ showPixelGrid3d: !viewport.showPixelGrid3d })}
+                aria-label="Toggle 3D pixel grid"
+                aria-pressed={viewport.showPixelGrid3d}
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-[4px] border px-1.5 text-[10px] font-medium transition-colors',
+                  viewport.showPixelGrid3d
+                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:text-[#e8ecf2]',
+                )}
+              >
+                <Grid3x3 className="h-3 w-3" />
+                <span className="hidden sm:inline">Grid</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Toggle 3D Pixel Grid</TooltipContent>
+          </Tooltip>
+
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="3D view, lighting, and camera settings"
+                title="Lighting, background, floor guides, and camera angles"
+                className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:text-[#e8ecf2] whitespace-nowrap"
+              >
+                <span>View</span>
+                <span className="font-[var(--font-mono)] text-[9px] text-[#a3e635]">
+                  {LIGHTING_SHORT_LABEL[lighting.preset]}
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="end"
+              sideOffset={8}
+              className="w-[264px] max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto p-3"
+            >
+              <div className="mb-2 border-b border-[#262b34] pb-1.5 text-[11px] font-semibold text-[#e8ecf2]">
+                3D View & Lighting
+              </div>
+              <ViewSettingsPanel />
+            </PopoverContent>
+          </Popover>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-action="fit-3d"
+                onClick={() => requestCameraView('fit')}
+                aria-label="Fit character to 3D view"
+                className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-1.5 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:text-[#e8ecf2]"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span>Fit</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Fit character to 3D viewport</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-action="reset-camera-3d"
+                onClick={() => requestCameraView('default')}
+                aria-label="Reset 3D camera"
+                className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#121417] text-[#98a2b1] hover:border-[#3e4654] hover:text-[#e8ecf2]"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Reset 3D camera</TooltipContent>
+          </Tooltip>
+        </div>
+      </div>
+    </section>
+  );
+};

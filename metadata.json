@@ -1,0 +1,6 @@
+{
+  "name": "Minecraft Skin Studio",
+  "description": "A desktop-grade browser-based Minecraft skin editor with real-time 3D preview, pixel-perfect 2D UV texture editing, layers, symmetry, undo/redo, and Java Edition PNG import/export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,223 @@
+import React from 'react';
+import { Axis3d, Grid3x3 } from 'lucide-react';
+import { Slider } from './ui/slider';
+import { Switch } from './ui/switch';
+import { useEditorStore } from '../stores/editorStore';
+import type {
+  BackgroundPreset,
+  CameraViewPreset,
+  LightingPreset,
+} from '../types/skin';
+import { cn } from '../lib/utils';
+
+const LIGHTING_MODES: Array<{ id: LightingPreset; label: string; title: string }> = [
+  {
+    id: 'flat',
+    label: 'Flat',
+    title: 'Uniform illumination with exact texture colors (default)',
+  },
+  {
+    id: 'soft',
+    label: 'Soft',
+    title: 'Gentle ambient fill with minimal directional shading',
+  },
+  {
+    id: 'directional',
+    label: 'Directional',
+    title: 'Key and rim lighting with form shading',
+  },
+];
+
+const BG_OPTIONS: Array<{ id: BackgroundPreset; label: string; swatch: string }> = [
+  { id: 'graphite', label: 'Dark', swatch: '#121417' },
+  { id: 'studio', label: 'Slate', swatch: '#23272f' },
+  { id: 'sky', label: 'Sky', swatch: '#8bb8e8' },
+  { id: 'checker', label: 'Alpha', swatch: 'checker' },
+  { id: 'custom', label: 'Custom', swatch: 'custom' },
+];
+
+const CAMERA_VIEWS: Array<{ id: CameraViewPreset; label: string }> = [
+  { id: 'front', label: 'Front' },
+  { id: 'back', label: 'Back' },
+  { id: 'left', label: 'Left' },
+  { id: 'right', label: 'Right' },
+  { id: 'top', label: 'Top' },
+  { id: 'bottom', label: 'Bottom' },
+];
+
+export const ViewSettingsPanel: React.FC = () => {
+  const lighting = useEditorStore((s) => s.lighting);
+  const viewport = useEditorStore((s) => s.viewport);
+  const setLightingPreset = useEditorStore((s) => s.setLightingPreset);
+  const updateViewport = useEditorStore((s) => s.updateViewport);
+  const setBackgroundPreset = useEditorStore((s) => s.setBackgroundPreset);
+  const requestCameraView = useEditorStore((s) => s.requestCameraView);
+
+  return (
+    <div className="space-y-3">
+      {/* Lighting Mode */}
+      <div className="space-y-1.5">
+        <span className="text-[11px] font-medium text-[#8f98a6]">Lighting</span>
+        <div
+          role="group"
+          aria-label="Lighting mode"
+          className="grid grid-cols-3 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5"
+        >
+          {LIGHTING_MODES.map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => setLightingPreset(mode.id)}
+              aria-pressed={lighting.preset === mode.id}
+              title={mode.title}
+              className={cn(
+                'h-6 rounded-[4px] text-[10px] font-medium transition-colors whitespace-nowrap',
+                lighting.preset === mode.id
+                  ? 'bg-[#262c36] text-[#a3e635]'
+                  : 'text-[#8f98a6] hover:text-[#e8ecf2]',
+              )}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 3D Pixel Grid */}
+      <div className="space-y-2 border-t border-[#262b34] pt-2.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 text-[#c5ccd7]">
+            <Grid3x3 className="h-3.5 w-3.5 text-[#8f98a6]" />
+            <span>Pixel Grid</span>
+          </span>
+          <Switch
+            checked={viewport.showPixelGrid3d}
+            onCheckedChange={(checked) => updateViewport({ showPixelGrid3d: checked })}
+            aria-label="Pixel Grid"
+          />
+        </div>
+        {viewport.showPixelGrid3d && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-[#8f98a6]">Line Opacity</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#c5ccd7]">
+                {Math.round(viewport.pixelGridOpacity3d * 100)}%
+              </span>
+            </div>
+            <Slider
+              value={[Math.round(viewport.pixelGridOpacity3d * 100)]}
+              min={10}
+              max={100}
+              step={5}
+              aria-label="Pixel grid opacity"
+              onValueChange={([v]) => updateViewport({ pixelGridOpacity3d: v / 100 })}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Background */}
+      <div className="space-y-1.5 border-t border-[#262b34] pt-2.5">
+        <span className="text-[11px] font-medium text-[#8f98a6]">Background</span>
+        <div className="grid grid-cols-5 gap-1">
+          {BG_OPTIONS.map((bg) => (
+            <button
+              key={bg.id}
+              type="button"
+              onClick={() => setBackgroundPreset(bg.id)}
+              aria-pressed={viewport.backgroundPreset === bg.id}
+              title={bg.label}
+              className={cn(
+                'flex flex-col items-center gap-1 rounded-[4px] border p-1 text-[9px] font-medium transition-colors',
+                viewport.backgroundPreset === bg.id
+                  ? 'border-[#84cc16]/60 bg-[#84cc16]/12 text-[#a3e635]'
+                  : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] hover:text-[#e8ecf2]',
+              )}
+            >
+              <span
+                className={cn(
+                  'h-3 w-full rounded-[2px] border border-[#3a414e]',
+                  bg.swatch === 'checker' && 'checkerboard-dark',
+                )}
+                style={
+                  bg.swatch === 'checker'
+                    ? undefined
+                    : {
+                        backgroundColor:
+                          bg.swatch === 'custom'
+                            ? viewport.customBackground
+                            : bg.swatch,
+                      }
+                }
+              />
+              <span>{bg.label}</span>
+            </button>
+          ))}
+        </div>
+        {viewport.backgroundPreset === 'custom' && (
+          <div className="flex items-center justify-between pt-1 text-[11px]">
+            <span className="text-[#8f98a6]">Custom Color</span>
+            <input
+              type="color"
+              value={viewport.customBackground}
+              onChange={(e) => updateViewport({ customBackground: e.target.value })}
+              aria-label="Custom background color"
+              className="h-6 w-14 cursor-pointer rounded border border-[#2b303a] bg-transparent p-0"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Viewport Guides */}
+      <div className="space-y-2 pt-0.5">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => updateViewport({ showGrid: !viewport.showGrid })}
+            aria-pressed={viewport.showGrid}
+            className={cn(
+              'flex h-7 items-center justify-center gap-1.5 rounded-[4px] border text-[10px] font-medium transition-colors',
+              viewport.showGrid
+                ? 'border-[#84cc16]/45 bg-[#20261e] text-[#a3e635]'
+                : 'border-[#2b303a] bg-[#14171c] text-[#8f98a6] hover:text-[#e8ecf2]',
+            )}
+          >
+            <Grid3x3 className="h-3 w-3" />
+            <span>Floor Grid</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => updateViewport({ showAxes: !viewport.showAxes })}
+            aria-pressed={viewport.showAxes}
+            className={cn(
+              'flex h-7 items-center justify-center gap-1.5 rounded-[4px] border text-[10px] font-medium transition-colors',
+              viewport.showAxes
+                ? 'border-[#84cc16]/45 bg-[#20261e] text-[#a3e635]'
+                : 'border-[#2b303a] bg-[#14171c] text-[#8f98a6] hover:text-[#e8ecf2]',
+            )}
+          >
+            <Axis3d className="h-3 w-3" />
+            <span>Axes</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Camera Views */}
+      <div className="space-y-1.5 pt-0.5">
+        <span className="text-[11px] font-medium text-[#8f98a6]">Camera</span>
+        <div className="grid grid-cols-3 gap-1" role="group" aria-label="Camera views">
+          {CAMERA_VIEWS.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              onClick={() => requestCameraView(v.id)}
+              className="h-6 rounded-[4px] border border-[#2b303a] bg-[#14171c] text-[10px] font-medium text-[#98a2b1] transition-colors hover:border-[#3a4250] hover:text-[#e8ecf2]"
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

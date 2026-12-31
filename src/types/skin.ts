@@ -1,0 +1,293 @@
+export type SkinModelType = 'classic' | 'slim';
+
+export type SkinFormat = '64x64' | '64x32';
+
+export type LayerId = 'base' | 'outer';
+
+export type BodyPartId =
+  | 'head'
+  | 'body'
+  | 'rightArm'
+  | 'leftArm'
+  | 'rightLeg'
+  | 'leftLeg';
+
+export type BodyPartVisibility = Record<BodyPartId, boolean>;
+
+export type FaceId = 'top' | 'bottom' | 'right' | 'front' | 'left' | 'back';
+
+export type ToolId =
+  | 'pencil'
+  | 'brush'
+  | 'eraser'
+  | 'bucket'
+  | 'eyedropper'
+  | 'line'
+  | 'rectangle'
+  | 'select'
+  | 'move'
+  | 'blend'
+  | 'shading'
+  | 'clone'
+  | 'pixelPerfect'
+  | 'dither'
+  | 'texture'
+  | 'selectFill'
+  | 'replaceColor'
+  | 'gradient'
+  | 'smudge'
+  | 'noise';
+
+export type BlendBrushMode = 'normal' | 'smooth' | 'colorMix' | 'softenEdges';
+
+export type ShadingMode = 'dodge' | 'burn' | 'highlight' | 'shadow' | 'midtone';
+
+export type ShadingDirection = 'none' | 'top' | 'bottom' | 'left' | 'right' | 'custom';
+
+export type CloneOrientationMode =
+  | 'fixed'
+  | 'rotate90'
+  | 'rotate180'
+  | 'rotate270'
+  | 'flipH'
+  | 'flipV'
+  | 'followSurface'
+  | 'manual';
+
+export type DitherPatternId = 'checkerboard' | 'density25' | 'density50' | 'density75' | 'custom';
+
+export type TexturePatternId = 'bricks' | 'weave' | 'scales' | 'bark' | 'dots' | 'custom';
+
+export type GradientType = 'linear' | 'radial';
+
+export type GradientColorMode = 'fgToBg' | 'fgToTransparent';
+
+export type SelectionShapeMode = 'rect' | 'freehand';
+
+export type SelectionCombineMode = 'replace' | 'add' | 'subtract';
+
+export type BrushOrientationMode =
+  | 'fixed'
+  | 'horizontal'
+  | 'vertical'
+  | 'followStroke'
+  | 'followSurface'
+  | 'manual';
+
+export interface GradientStop {
+  offset: number; // 0 to 1
+  color: string;  // #RRGGBB
+}
+
+export interface CloneSourcePoint {
+  x: number;
+  y: number;
+  layer: LayerId;
+  part?: BodyPartId;
+  face?: FaceId;
+}
+
+export type CameraViewPreset =
+  | 'default'
+  | 'fit'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'top'
+  | 'bottom';
+
+export type ViewportInteractionMode = 'orbit' | 'pan' | 'zoom' | 'paint';
+
+export type Viewport2dMode = 'tool' | 'pan';
+
+export type WorkspacePaneId = '2d' | '3d';
+
+export type WorkspaceLayout = 'split' | '3d' | '2d';
+
+export type BackgroundPreset = 'graphite' | 'studio' | 'sky' | 'checker' | 'custom';
+
+export type LightingPreset = 'flat' | 'soft' | 'directional';
+
+export type PoseCategory = 'masculine' | 'feminine' | 'neutral';
+
+export type CharacterPose =
+  // Masculine-inspired
+  | 'hero'
+  | 'confident_m'
+  | 'strong'
+  | 'casual'
+  | 'action'
+  // Feminine-inspired
+  | 'elegant'
+  | 'cute'
+  | 'playful'
+  | 'confident_f'
+  | 'dynamic'
+  // Neutral
+  | 'default'
+  | 'relaxed'
+  | 'tpose'
+  | 'apose';
+
+export interface UVRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  part: BodyPartId;
+  layer: LayerId;
+  face: FaceId;
+  label: string;
+}
+
+export interface PartDimensions {
+  width: number;
+  height: number;
+  depth: number;
+}
+
+export interface LayerState {
+  id: LayerId;
+  name: string;
+  visible: boolean;
+  opacity: number; // 0 to 1
+  locked: boolean;
+}
+
+export interface SelectionRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Optional arbitrary pixel mask (width 64 * height, 1 = selected) for freehand & boolean selections */
+  mask?: Uint8Array;
+}
+
+export interface RGBA {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export interface PixelChange {
+  index: number; // flat pixel index (y * width + x)
+  oldR: number;
+  oldG: number;
+  oldB: number;
+  oldA: number;
+  newR: number;
+  newG: number;
+  newB: number;
+  newA: number;
+}
+
+export interface HistoryEntry {
+  id: number;
+  label: string;
+  layer: LayerId;
+  changes: PixelChange[];
+}
+
+export interface MirrorSettings {
+  enabled: boolean;
+  horizontal: boolean; // Left <-> Right body symmetry
+  vertical: boolean;   // Top <-> Bottom within same UV face
+}
+
+export interface ToolSettings {
+  brushSize: number;      // 1 to 8 px
+  brushOpacity: number;   // 0.05 to 1
+  brushHardness: number;  // 0.1 to 1
+  brushStrength: number;  // 0.05 to 1 (blend, smudge)
+  brushSpacing: number;   // 1 to 8 px (texture, stamp spacing)
+  brushRotation: number;  // 0 to 360 deg (texture / manual)
+  bucketTolerance: number;// 0 to 100
+  rectFilled: boolean;
+  mirror: MirrorSettings;
+
+  // Shared brush orientation system
+  brushOrientation: BrushOrientationMode;
+  orientationOverrides: Partial<Record<ToolId, BrushOrientationMode>>;
+
+  // Blending brush
+  blendMode: BlendBrushMode;
+
+  // Shading brush
+  shadingMode: ShadingMode;
+  shadingIntensity: number; // 0.05 to 1
+  shadingDirection: ShadingDirection;
+  shadingAngle: number;     // 0 to 360 deg when direction === 'custom'
+
+  // Clone brush
+  cloneOrientation: CloneOrientationMode;
+  cloneManualRotation: 0 | 90 | 180 | 270;
+
+  // Dithering brush
+  ditherPattern: DitherPatternId;
+  ditherCustomMatrix: number[]; // 4x4 (16 entries of 0 | 1)
+
+  // Texture brush
+  texturePattern: TexturePatternId;
+  textureScale: number;         // 1 to 3
+  textureCustomMatrix: number[]; // 5x5 (25 entries of 0 | 1)
+
+  // Selection & Fill brush
+  selectionShape: SelectionShapeMode;
+  selectionCombine: SelectionCombineMode;
+
+  // Replace color brush
+  replaceTolerance: number;     // 0 to 100
+  replaceBodyPartOnly: boolean;
+
+  // Gradient brush
+  gradientType: GradientType;
+  gradientColorMode: GradientColorMode;
+  gradientStops: GradientStop[];
+
+  // Noise brush
+  noiseIntensity: number;       // 0.05 to 1
+  noiseDensity: number;         // 0.1 to 1
+  noisePreserveColor: boolean;
+}
+
+export interface BrushPreset {
+  id: string;
+  name: string;
+  tool: ToolId;
+  settings: Partial<ToolSettings>;
+  updatedAt: number;
+}
+
+export interface LightingSettings {
+  preset: LightingPreset;
+  keyIntensity: number;
+  ambientIntensity: number;
+  rimIntensity: number;
+  lightAngle: number; // degrees 0-360
+}
+
+export interface ViewportSettings {
+  showGrid: boolean;
+  showAxes: boolean;
+  showPixelGrid3d: boolean;
+  pixelGridOpacity3d: number; // 0.05 to 1
+  backgroundPreset: BackgroundPreset;
+  customBackground: string;
+  interactionMode: ViewportInteractionMode;
+  pose: CharacterPose;
+  outerInflation: number; // 0 = exact MC, up to 1.5 exploded preview
+}
+
+export interface EditorStateConfig {
+  zoom2d: number;
+  showPixelGrid2d: boolean;
+  showRegionOutlines2d: boolean;
+  showRegionLabels2d: boolean;
+  activeBodyPart: BodyPartId | null;
+  layout: WorkspaceLayout;
+  showNewSkinDialog: boolean;
+  showImportDialog: boolean;
+  showExportDialog: boolean;
+}
