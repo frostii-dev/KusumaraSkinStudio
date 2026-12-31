@@ -3,23 +3,64 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Minecraft Skin Studio</title>
-    <meta name="description" content="Create and edit Minecraft Java Edition skins with a real-time 3D character preview, pixel-perfect 2D texture editor, layers, and symmetry tools." />
-    <meta property="og:title" content="Minecraft Skin Studio" />
-    <meta property="og:description" content="Create and edit Minecraft Java Edition skins with a real-time 3D character preview, pixel-perfect 2D texture editor, layers, and symmetry tools." />
+    <title>Kusumara Skin Studio — Minecraft Skin Editor</title>
+    <meta
+      name="description"
+      content="Kusumara Skin Studio is a modern Minecraft skin editor with real-time 3D character preview, pixel-perfect 2D UV texture editing, layers, symmetry, and Java Edition PNG import/export."
+    />
+    <meta name="application-name" content="Kusumara Skin Studio" />
+    <meta name="apple-mobile-web-app-title" content="Kusumara" />
+    <meta name="theme-color" content="#121417" />
+    <meta property="og:site_name" content="Kusumara Skin Studio" />
+    <meta property="og:title" content="Kusumara Skin Studio — Minecraft Skin Editor" />
+    <meta
+      property="og:description"
+      content="Create and edit Minecraft Java Edition skins in Kusumara Skin Studio with a real-time 3D preview, pixel-perfect 2D texture editor, layers, and symmetry tools."
+    />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Kusumara Skin Studio — Minecraft Skin Editor" />
+    <meta
+      name="twitter:description"
+      content="Create and edit Minecraft Java Edition skins with a real-time 3D preview, pixel-perfect 2D texture editor, layers, and symmetry tools."
+    />
+
+    <!-- Favicon & App Icons (relative ./ paths resolve cleanly under Vite dev and GitHub Pages base path) -->
+    <link rel="icon" href="./favicon.ico" sizes="48x48" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="/KusumaraSkinStudio/assets/index-By5dAPlb.js"></script>
-    <link rel="stylesheet" crossorigin href="/KusumaraSkinStudio/assets/index-B7GXIJm2.css">
+    <script type="module" crossorigin src="/KusumaraSkinStudio/assets/index-DMZ2Tfe8.js"></script>
+    <link rel="stylesheet" crossorigin href="/KusumaraSkinStudio/assets/index-qJ_WZ_Dc.css">
   </head>
   <body class="bg-[#121417] text-[#e8ecf2] antialiased overflow-hidden selection:bg-[#84cc16]/30 selection:text-[#e8ecf2]">
-    <div id="root"></div>
+    <div id="root">
+      <!-- Branded initial loading shell shown before React hydrates -->
+      <div
+        role="status"
+        aria-label="Loading Kusumara Skin Studio"
+        style="display:flex;height:100vh;width:100vw;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#121417;color:#e8ecf2;font-family:'Plus Jakarta Sans',system-ui,sans-serif;"
+      >
+        <img
+          src="./favicon.svg"
+          alt="Kusumara Skin Studio"
+          width="48"
+          height="48"
+          style="display:block;border-radius:11px;"
+        />
+        <div style="font-size:15px;font-weight:600;letter-spacing:-0.01em;">
+          Kusumara <span style="font-weight:500;color:#98a2b1;">Skin Studio</span>
+        </div>
+        <div style="font-size:11px;color:#687382;">Loading workspace…</div>
+      </div>
+    </div>
   </body>
 </html>
-
