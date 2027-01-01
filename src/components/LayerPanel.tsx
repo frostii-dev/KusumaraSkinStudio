@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Ban,
+  BoxSelect,
+  Contrast,
   Copy,
   Eraser,
   Eye,
@@ -12,9 +14,13 @@ import {
   Lock,
   Merge,
   MoreHorizontal,
+  Palette,
   Plus,
+  Scan,
   Sliders,
+  SunMedium,
   Trash2,
+  TrendingUp,
   Unlock,
 } from 'lucide-react';
 import {
@@ -30,6 +36,7 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { CustomSelect } from './ui/select';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
+import { AdjustmentSettingsPanel } from './AdjustmentSettingsPanel';
 import { BLEND_MODE_OPTIONS } from '../engine/layerCompositor';
 import {
   canDeleteLayer,
@@ -40,9 +47,27 @@ import {
   type LayerRowRect,
 } from '../engine/layerDrag';
 import { SKIN_WIDTH, getSkinHeight } from '../engine/SkinTexture';
-import { checkSelectedLayerEditable, layerBuffers, useSkinStore } from '../stores/skinStore';
+import {
+  checkSelectedLayerEditable,
+  layerBuffers,
+  layerMasks,
+  useSkinStore,
+} from '../stores/skinStore';
 import { useEditorStore } from '../stores/editorStore';
-import type { LayerBlendMode, SkinFormat, SkinLayer } from '../types/skin';
+import { useToolStore } from '../stores/toolStore';
+import { openContextMenuFromEvent } from '../stores/contextMenuStore';
+import {
+  buildLayerEmptyContextMenu,
+  buildLayerMaskContextMenu,
+  buildLayerRowContextMenu,
+} from '../engine/contextMenuBuilders';
+import { shouldAllowNativeContextMenu } from '../engine/contextMenuRegistry';
+import type {
+  AdjustmentType,
+  LayerBlendMode,
+  SkinFormat,
+  SkinLayer,
+} from '../types/skin';
 import { cn } from '../lib/utils';
 
 type DestructiveAction =
@@ -52,11 +77,43 @@ type DestructiveAction =
 
 const DRAG_THRESHOLD_PX = 5;
 
+const thumbnailScratchCache = new Map<
+  string,
+  { canvas: HTMLCanvasElement; imageData: ImageData }
+>();
+
+function getThumbnailScratch(key: string, w: number, h: number) {
+  let entry = thumbnailScratchCache.get(key);
+  if (!entry || entry.canvas.width !== w || entry.canvas.height !== h) {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const imageData = new ImageData(w, h);
+    entry = { canvas, imageData };
+    thumbnailScratchCache.set(key, entry);
+  }
+  return entry;
+}
+
 const LayerThumbnail: React.FC<{
   layerId: string;
+  layerName: string;
   format: SkinFormat;
   textureVersion: number;
-}> = ({ layerId, format, textureVersion }) => {
+  hasMask?: boolean;
+  isSelected?: boolean;
+  isEditingPixels?: boolean;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+}> = ({
+  layerId,
+  layerName,
+  format,
+  textureVersion,
+  hasMask = false,
+  isSelected = false,
+  isEditingPixels = false,
+  onClick,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -70,34 +127,257 @@ const LayerThumbnail: React.FC<{
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     if (!buf) return;
-    const off = document.createElement('canvas');
-    off.width = SKIN_WIDTH;
-    off.height = h;
-    const offCtx = off.getContext('2d');
-    if (!offCtx) return;
-
     const expectedLen = SKIN_WIDTH * h * 4;
     if (buf.length < expectedLen) return;
-    offCtx.putImageData(
-      new ImageData(new Uint8ClampedArray(buf.subarray(0, expectedLen)), SKIN_WIDTH, h),
-      0,
-      0,
-    );
+
+    const scratch = getThumbnailScratch('layer', SKIN_WIDTH, h);
+    const offCtx = scratch.canvas.getContext('2d');
+    if (!offCtx) return;
+    scratch.imageData.data.set(buf.subarray(0, expectedLen));
+    offCtx.putImageData(scratch.imageData, 0, 0);
 
     ctx.imageSmoothingEnabled = false;
     const drawH = format === '64x32' ? canvas.height / 2 : canvas.height;
     const drawY = format === '64x32' ? canvas.height / 4 : 0;
-    ctx.drawImage(off, 0, 0, SKIN_WIDTH, h, 0, drawY, canvas.width, drawH);
+    ctx.drawImage(scratch.canvas, 0, 0, SKIN_WIDTH, h, 0, drawY, canvas.width, drawH);
   }, [layerId, format, textureVersion]);
 
+  if (!hasMask) {
+    return (
+      <canvas
+        ref={canvasRef}
+        width={32}
+        height={32}
+        aria-hidden="true"
+        className="h-8 w-8 shrink-0 rounded-none border border-[#2f3641] checkerboard-dark pixelated"
+      />
+    );
+  }
+
   return (
-    <canvas
-      ref={canvasRef}
-      width={32}
-      height={32}
-      aria-hidden="true"
-      className="h-8 w-8 shrink-0 rounded-none border border-[#2f3641] checkerboard-dark pixelated"
-    />
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid={`layer-thumbnail-${layerId}`}
+          aria-label={`Edit pixels for ${layerName}`}
+          aria-pressed={isEditingPixels}
+          onClick={onClick}
+          className={cn(
+            'relative h-8 w-8 shrink-0 overflow-hidden rounded-none border checkerboard-dark transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+            isEditingPixels
+              ? 'border-[#84cc16] ring-1 ring-[#84cc16]'
+              : isSelected
+                ? 'border-[#5c6d42] hover:border-[#84cc16]'
+                : 'border-[#2f3641] hover:border-[#84cc16]/70',
+          )}
+        >
+          <canvas
+            ref={canvasRef}
+            width={32}
+            height={32}
+            aria-hidden="true"
+            className="h-full w-full pixelated"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="left">
+        <TooltipLabel
+          label="Edit Layer Pixels"
+          description="Switch painting back to layer pixels"
+        />
+      </TooltipContent>
+    </Tooltip>
+  );
+};
+
+const ADJUSTMENT_VISUALS: Record<
+  AdjustmentType,
+  {
+    badge: string;
+    label: string;
+    iconBg: string;
+    iconBorder: string;
+    iconColor: string;
+    accentHex: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }
+> = {
+  recolor: {
+    badge: 'REC',
+    label: 'Recolor',
+    iconBg: 'bg-[#1b2616]',
+    iconBorder: 'border-[#4d6b28]',
+    iconColor: 'text-[#a3e635]',
+    accentHex: '#84cc16',
+    Icon: Palette,
+  },
+  curves: {
+    badge: 'CRV',
+    label: 'RGB Curves',
+    iconBg: 'bg-[#14232d]',
+    iconBorder: 'border-[#2f5d7a]',
+    iconColor: 'text-[#7dd3fc]',
+    accentHex: '#38bdf8',
+    Icon: TrendingUp,
+  },
+  hsv: {
+    badge: 'HSV',
+    label: 'Hue & Saturation',
+    iconBg: 'bg-[#261f13]',
+    iconBorder: 'border-[#6e5423]',
+    iconColor: 'text-[#fbbf24]',
+    accentHex: '#f59e0b',
+    Icon: SunMedium,
+  },
+};
+
+const AdjustmentThumbnail: React.FC<{
+  layer: SkinLayer;
+  isSelected: boolean;
+  isEditingAdjustment: boolean;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+}> = ({ layer, isSelected, isEditingAdjustment, onClick }) => {
+  const type: AdjustmentType = layer.adjustmentType ?? 'recolor';
+  const meta = ADJUSTMENT_VISUALS[type];
+  const Icon = meta.Icon;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid={`adjustment-thumbnail-${layer.id}`}
+          aria-label={`Open ${meta.label} adjustment settings for ${layer.name}`}
+          aria-pressed={isEditingAdjustment}
+          onClick={onClick}
+          className={cn(
+            'relative flex h-8 w-8 shrink-0 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+            meta.iconBg,
+            meta.iconColor,
+            isEditingAdjustment
+              ? 'border-[#84cc16] ring-1 ring-[#84cc16]'
+              : isSelected
+                ? 'border-[#5c6d42] hover:border-[#84cc16]'
+                : cn(meta.iconBorder, 'hover:border-[#84cc16]/80'),
+          )}
+        >
+          <Icon className="h-4 w-4" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="left">
+        <TooltipLabel
+          label={`${meta.label} Settings`}
+          description="Click to edit adjustment parameters"
+        />
+      </TooltipContent>
+    </Tooltip>
+  );
+};
+
+const MaskThumbnail: React.FC<{
+  layer: SkinLayer;
+  format: SkinFormat;
+  textureVersion: number;
+  isEditingMask: boolean;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+}> = ({ layer, format, textureVersion, isEditingMask, onClick, onContextMenu }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const maskEnabled = layer.maskEnabled !== false;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const h = getSkinHeight(format);
+    const expectedLen = SKIN_WIDTH * h * 4;
+    const mask = layerMasks.get(layer.id);
+    const scratch = getThumbnailScratch('mask', SKIN_WIDTH, h);
+    const display = scratch.imageData.data;
+
+    for (let i = 0; i < expectedLen; i += 4) {
+      let val = 255;
+      if (mask && mask.length >= expectedLen) {
+        const a = mask[i + 3];
+        if (a === 0) {
+          val = 0;
+        } else {
+          const luma = 0.299 * mask[i] + 0.587 * mask[i + 1] + 0.114 * mask[i + 2];
+          val = Math.round(luma * (a / 255));
+        }
+      }
+      if (layer.maskInverted) val = 255 - val;
+      display[i] = val;
+      display[i + 1] = val;
+      display[i + 2] = val;
+      display[i + 3] = 255;
+    }
+
+    const offCtx = scratch.canvas.getContext('2d');
+    if (!offCtx) return;
+    offCtx.putImageData(scratch.imageData, 0, 0);
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
+    const drawH = format === '64x32' ? canvas.height / 2 : canvas.height;
+    const drawY = format === '64x32' ? canvas.height / 4 : 0;
+    ctx.drawImage(scratch.canvas, 0, 0, SKIN_WIDTH, h, 0, drawY, canvas.width, drawH);
+  }, [layer.id, layer.maskInverted, format, textureVersion]);
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid={`mask-thumbnail-${layer.id}`}
+          aria-label={`${isEditingMask ? 'Exit' : 'Edit'} mask for ${layer.name}${!maskEnabled ? ' (disabled)' : ''}`}
+          aria-pressed={isEditingMask}
+          onClick={onClick}
+          onContextMenu={onContextMenu}
+          className={cn(
+            'relative h-8 w-8 shrink-0 overflow-hidden rounded-none border bg-[#0e1013] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+            isEditingMask
+              ? 'border-[#e8ecf2] ring-1 ring-[#84cc16]'
+              : maskEnabled
+                ? 'border-[#3a4250] hover:border-[#84cc16]/70'
+                : 'border-[#7f1d1d] opacity-75 hover:border-[#ef4444]',
+          )}
+        >
+          <canvas
+            ref={canvasRef}
+            width={32}
+            height={32}
+            aria-hidden="true"
+            className="h-full w-full pixelated"
+          />
+          {!maskEnabled && (
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 32 32"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            >
+              <line x1="2" y1="2" x2="30" y2="30" stroke="#ef4444" strokeWidth="2.5" />
+              <line x1="30" y1="2" x2="2" y2="30" stroke="#ef4444" strokeWidth="2.5" />
+            </svg>
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="left">
+        <TooltipLabel
+          label={
+            !maskEnabled
+              ? 'Mask Disabled'
+              : isEditingMask
+                ? 'Exit Mask Editing'
+                : 'Edit Layer Mask'
+          }
+          description="Paint white to reveal, black/erase to hide"
+        />
+      </TooltipContent>
+    </Tooltip>
   );
 };
 
@@ -120,6 +400,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
   const layers = useSkinStore((s) => s.layers);
   const selectedLayerId = useSkinStore((s) => s.selectedLayerId);
   const isolatedLayerId = useSkinStore((s) => s.isolatedLayerId);
+  const activeMaskLayerId = useSkinStore((s) => s.activeMaskLayerId);
   const format = useSkinStore((s) => s.format);
   const textureVersion = useSkinStore((s) => s.textureVersion);
 
@@ -127,6 +408,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
   const toggleIsolateLayer = useSkinStore((s) => s.toggleIsolateLayer);
   const exitIsolation = useSkinStore((s) => s.exitIsolation);
   const createLayer = useSkinStore((s) => s.createLayer);
+  const createAdjustmentLayer = useSkinStore((s) => s.createAdjustmentLayer);
+  const addLayerMask = useSkinStore((s) => s.addLayerMask);
+  const deleteLayerMask = useSkinStore((s) => s.deleteLayerMask);
+  const toggleMaskEditing = useSkinStore((s) => s.toggleMaskEditing);
+  const exitMaskEditing = useSkinStore((s) => s.exitMaskEditing);
+  const toggleMaskEnabled = useSkinStore((s) => s.toggleMaskEnabled);
+  const toggleMaskInvert = useSkinStore((s) => s.toggleMaskInvert);
+  const toggleMaskVisible = useSkinStore((s) => s.toggleMaskVisible);
+  const resetLayerMask = useSkinStore((s) => s.resetLayerMask);
   const createBaseLayer = useSkinStore((s) => s.createBaseLayer);
   const duplicateLayer = useSkinStore((s) => s.duplicateLayer);
   const deleteLayer = useSkinStore((s) => s.deleteLayer);
@@ -141,9 +431,39 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
   const mergeVisibleLayers = useSkinStore((s) => s.mergeVisibleLayers);
   const flattenLayers = useSkinStore((s) => s.flattenLayers);
 
+  const selection = useToolStore((s) => s.selection);
   const showToast = useEditorStore((s) => s.showToast);
   const setShowImportDialog = useEditorStore((s) => s.setShowImportDialog);
   const setShowColorAdjustDialog = useEditorStore((s) => s.setShowColorAdjustDialog);
+
+  const handleAddMask = (layer: SkinLayer, mode: 'white' | 'black' | 'selection') => {
+    setMaskMenuOpen(false);
+    setRowMenuId(null);
+    const activeSel = useToolStore.getState().selection;
+    const res = addLayerMask(layer.id, mode, activeSel);
+    if (!res.ok) {
+      showToast(res.reason || 'Could not add layer mask', 'error');
+      return;
+    }
+    showToast(
+      mode === 'selection'
+        ? `Created mask from selection on "${layer.name}"`
+        : mode === 'black'
+          ? `Added black mask to "${layer.name}"`
+          : `Added white mask to "${layer.name}"`,
+      'success',
+    );
+  };
+
+  const handleDeleteMask = (layer: SkinLayer) => {
+    setRowMenuId(null);
+    const res = deleteLayerMask(layer.id);
+    if (!res.ok) {
+      showToast(res.reason || 'Could not delete mask', 'error');
+    } else {
+      showToast(`Deleted mask on "${layer.name}" — Undo with Ctrl+Z`, 'neutral');
+    }
+  };
 
   const openColorAdjustForLayer = (layerId?: string) => {
     if (layerId) {
@@ -162,6 +482,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [adjustMenuOpen, setAdjustMenuOpen] = useState(false);
+  const [maskMenuOpen, setMaskMenuOpen] = useState(false);
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<DestructiveAction | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
@@ -499,16 +821,147 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
     setConfirmAction(null);
   };
 
-  const selectedDeleteCheck = canDeleteLayer(selectedLayer, layers.length);
+  const selectedHasMask = selectedLayer ? layerMasks.has(selectedLayer.id) : false;
+  const isDeletingActiveMask = Boolean(
+    selectedLayer && activeMaskLayerId === selectedLayer.id && selectedHasMask,
+  );
+  const selectedDeleteCheck = isDeletingActiveMask
+    ? { allowed: true as const }
+    : canDeleteLayer(selectedLayer, layers.length);
   const projectHasBase = layers.some((l) => l.isBase === true);
   const canMergeDownSelected = selectedIndex > 0;
   const isDraggingAny = Boolean(activeDrag);
+
+  const closeLayerPopovers = () => {
+    setRowMenuId(null);
+    setMenuOpen(false);
+    setAdjustMenuOpen(false);
+    setMaskMenuOpen(false);
+  };
+
+  const handleMaskContextMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    layer: SkinLayer,
+  ) => {
+    if (activeDrag || dragSessionRef.current?.started) return;
+    closeLayerPopovers();
+    const isEditingMask = layerMasks.has(layer.id) && activeMaskLayerId === layer.id;
+    openContextMenuFromEvent(e, 'layer-mask', () =>
+      buildLayerMaskContextMenu({
+        layer,
+        isEditingMask,
+        hasSelection: Boolean(useToolStore.getState().selection),
+        onToggleMaskEditing: () => toggleMaskEditing(layer.id),
+        onToggleMaskVisible: () => toggleMaskVisible(layer.id),
+        onToggleMaskEnabled: () => toggleMaskEnabled(layer.id),
+        onInvertMask: () => toggleMaskInvert(layer.id),
+        onClearMaskWhite: () => resetLayerMask(layer.id, 'white'),
+        onFillMaskBlack: () => resetLayerMask(layer.id, 'black'),
+        onReplaceMaskFromSelection: () => handleAddMask(layer, 'selection'),
+        onDeleteMask: () => handleDeleteMask(layer),
+      }),
+    );
+  };
+
+  const handleLayerRowContextMenu = (
+    e: React.MouseEvent<HTMLDivElement>,
+    layer: SkinLayer,
+    layerIdx: number,
+  ) => {
+    if (shouldAllowNativeContextMenu(e.target)) return;
+    if (activeDrag || dragSessionRef.current?.started) return;
+    closeLayerPopovers();
+    const hasMask = layerMasks.has(layer.id);
+    const isEditingMask = hasMask && activeMaskLayerId === layer.id;
+    const isAdj = layer.type === 'adjustment';
+    const currentLayers = useSkinStore.getState().layers;
+    const canMoveUp = layerIdx >= 0 && layerIdx < currentLayers.length - 1;
+    const canMoveDown = layerIdx > 0;
+    const canMergeDown = layerIdx > 0;
+    const canDelete = canDeleteLayer(layer, currentLayers.length).allowed;
+
+    openContextMenuFromEvent(e, 'layer-row', () =>
+      buildLayerRowContextMenu({
+        layer,
+        hasMask,
+        isEditingMask,
+        isIsolated: isolatedLayerId === layer.id,
+        hasSelection: Boolean(useToolStore.getState().selection),
+        canMoveUp,
+        canMoveDown,
+        canMergeDown,
+        canDelete,
+        onEditTarget: () => exitMaskEditing(layer.id),
+        onRename: () => beginRename(layer),
+        onDuplicate: () => handleDuplicate(layer),
+        onToggleVisibility: () => toggleLayerVisibility(layer.id),
+        onToggleLock: () => toggleLayerLock(layer.id),
+        onToggleIsolate: () => toggleIsolateLayer(layer.id),
+        onAddWhiteMask: () => handleAddMask(layer, 'white'),
+        onAddBlackMask: () => handleAddMask(layer, 'black'),
+        onAddMaskFromSelection: () => handleAddMask(layer, 'selection'),
+        onToggleMaskEditing: () => toggleMaskEditing(layer.id),
+        onToggleMaskVisible: () => toggleMaskVisible(layer.id),
+        onToggleMaskEnabled: () => toggleMaskEnabled(layer.id),
+        onInvertMask: () => toggleMaskInvert(layer.id),
+        onClearMaskWhite: () => resetLayerMask(layer.id, 'white'),
+        onFillMaskBlack: () => resetLayerMask(layer.id, 'black'),
+        onDeleteMask: () => handleDeleteMask(layer),
+        onMoveUp: () => {
+          if (canMoveUp) reorderLayers(layer.id, currentLayers[layerIdx + 1].id, 'above');
+        },
+        onMoveDown: () => {
+          if (canMoveDown) reorderLayers(layer.id, currentLayers[layerIdx - 1].id, 'below');
+        },
+        onMergeDown: () => requestMergeDown(layer),
+        onAdjustColors: () => {
+          if (!isAdj) openColorAdjustForLayer(layer.id);
+        },
+        onClearLayerPixels: () => {
+          selectLayer(layer.id);
+          const res = clearSelectedLayer();
+          if (!res.ok) showToast(res.reason || 'Cannot clear layer', 'error');
+          else showToast(`Cleared "${layer.name}"`, 'neutral');
+        },
+        onDeleteLayer: () => handleDelete(layer),
+      }),
+    );
+  };
+
+  const handleLayerEmptyContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (shouldAllowNativeContextMenu(e.target)) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-layer-row]')) return;
+    if (activeDrag || dragSessionRef.current?.started) return;
+    closeLayerPopovers();
+    openContextMenuFromEvent(e, 'layer-empty', () =>
+      buildLayerEmptyContextMenu({
+        hasBaseLayer: projectHasBase,
+        canMergeVisible: visibleLayersCount >= 2,
+        canFlatten: layers.length > 1,
+        hasIsolated: Boolean(isolatedLayerId),
+        onCreateLayer: () => createLayer(),
+        onCreateAdjustment: (type) => createAdjustmentLayer(type),
+        onAddBaseLayer: () => {
+          const res = createBaseLayer('transparent', 'Base Skin');
+          if (!res.ok) showToast(res.reason || 'Could not add Base Skin', 'error');
+          else showToast('Added new Base Skin layer', 'success');
+        },
+        onImportSkinAsLayer: handleImportClick,
+        onMergeVisible: () =>
+          setConfirmAction({ kind: 'merge-visible', count: visibleLayersCount }),
+        onFlattenImage: () =>
+          setConfirmAction({ kind: 'flatten', count: layers.length }),
+        onExitIsolation: exitIsolation,
+      }),
+    );
+  };
 
   return (
     <aside
       data-testid="layer-panel"
       aria-label="Layers panel"
-      className="relative flex h-full w-64 shrink-0 flex-col border-l border-[#2b303a] bg-[#16191e] text-[#e8ecf2]"
+      className="relative flex h-full w-72 shrink-0 flex-col border-l border-[#2b303a] bg-[#16191e] text-[#e8ecf2]"
     >
       {/* Header */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-[#262b34] px-2.5">
@@ -539,6 +992,73 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               <TooltipLabel label="New Empty Layer" />
             </TooltipContent>
           </Tooltip>
+
+          <Popover open={adjustMenuOpen} onOpenChange={setAdjustMenuOpen}>
+            <Tooltip open={adjustMenuOpen ? false : undefined}>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Add adjustment layer"
+                    aria-expanded={adjustMenuOpen}
+                    data-testid="layer-add-adjustment-btn"
+                    className={cn(
+                      'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      adjustMenuOpen
+                        ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264]'
+                        : 'border-transparent text-[#98a2b1] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#a3e635]',
+                    )}
+                  >
+                    <Contrast className="h-3.5 w-3.5" />
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                <TooltipLabel
+                  label="New Adjustment Layer"
+                  description="Non-destructive Recolor, Curves, or HSV"
+                />
+              </TooltipContent>
+            </Tooltip>
+            <PopoverContent align="end" sideOffset={6} className="w-44 p-1">
+              <button
+                type="button"
+                data-testid="add-adjustment-recolor"
+                onClick={() => {
+                  setAdjustMenuOpen(false);
+                  createAdjustmentLayer('recolor');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>Recolor</span>
+              </button>
+              <button
+                type="button"
+                data-testid="add-adjustment-curves"
+                onClick={() => {
+                  setAdjustMenuOpen(false);
+                  createAdjustmentLayer('curves');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Sliders className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>RGB Curves</span>
+              </button>
+              <button
+                type="button"
+                data-testid="add-adjustment-hsv"
+                onClick={() => {
+                  setAdjustMenuOpen(false);
+                  createAdjustmentLayer('hsv');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>Hue &amp; Saturation</span>
+              </button>
+            </PopoverContent>
+          </Popover>
 
           <Tooltip>
             <TooltipTrigger asChild>
@@ -629,8 +1149,49 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               )}
               <button
                 type="button"
+                data-testid="layer-stack-add-recolor-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('recolor');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New Recolor Adjustment</span>
+              </button>
+              <button
+                type="button"
+                data-testid="layer-stack-add-curves-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('curves');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Sliders className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New Curves Adjustment</span>
+              </button>
+              <button
+                type="button"
+                data-testid="layer-stack-add-hsv-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('hsv');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New HSV Adjustment</span>
+              </button>
+              <div className="my-1 h-px bg-[#262b34]" />
+              <button
+                type="button"
                 data-testid="layer-stack-adjust-colors-btn"
-                disabled={!selectedLayer || selectedLayer.locked}
+                disabled={
+                  !selectedLayer ||
+                  selectedLayer.locked ||
+                  selectedLayer.type === 'adjustment'
+                }
                 onClick={() => openColorAdjustForLayer(selectedLayer?.id)}
                 className="studio-menu-item justify-start px-2"
               >
@@ -706,20 +1267,27 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
       {selectedLayer && (
         <div className="shrink-0 space-y-2 border-b border-[#262b34] bg-[#13161b] px-2.5 py-2">
           <div className="flex items-center gap-2">
-            <CustomSelect
-              ariaLabel="Layer blend mode"
-              triggerTestId="layer-blend-select"
-              size="xs"
-              className="min-w-0 flex-1 text-[11px]"
-              value={selectedLayer.blendMode}
-              onValueChange={(val) =>
-                setLayerBlendMode(selectedLayer.id, val as LayerBlendMode)
-              }
-              options={BLEND_MODE_OPTIONS.map((opt) => ({
-                value: opt.id,
-                label: opt.label,
-              }))}
-            />
+            {selectedLayer.type === 'adjustment' ? (
+              <div className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-none border border-[#2f3a20] bg-[#171d14] px-2 text-[10px] font-medium text-[#a3e635]">
+                <Contrast className="h-3 w-3 shrink-0" />
+                <span className="truncate">Non-Destructive</span>
+              </div>
+            ) : (
+              <CustomSelect
+                ariaLabel="Layer blend mode"
+                triggerTestId="layer-blend-select"
+                size="xs"
+                className="min-w-0 flex-1 text-[11px]"
+                value={selectedLayer.blendMode}
+                onValueChange={(val) =>
+                  setLayerBlendMode(selectedLayer.id, val as LayerBlendMode)
+                }
+                options={BLEND_MODE_OPTIONS.map((opt) => ({
+                  value: opt.id,
+                  label: opt.label,
+                }))}
+              />
+            )}
 
             <span
               data-testid="layer-opacity-value"
@@ -748,6 +1316,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
       <div
         ref={scrollContainerRef}
         data-testid="layer-scroll-list"
+        onContextMenu={handleLayerEmptyContextMenu}
         className="relative flex-1 space-y-1 overflow-y-auto px-1.5 py-1.5"
       >
         {displayLayers.map((layer) => {
@@ -756,6 +1325,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           const isDimmedByIsolation = Boolean(isolatedLayerId) && !isIsolated;
           const isEditing = editingId === layer.id;
           const isBeingDragged = activeDrag?.layerId === layer.id;
+          const hasMask = layerMasks.has(layer.id);
+          const isEditingThisMask = hasMask && activeMaskLayerId === layer.id;
           const layerIdx = layers.findIndex((l) => l.id === layer.id);
           const metaNote =
             layer.blendMode !== 'normal' || layer.opacity < 1
@@ -770,18 +1341,38 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 else rowRefs.current.delete(layer.id);
               }}
               data-layer-row={layer.id}
+              data-layer-kind={layer.type === 'adjustment' ? 'adjustment' : 'pixel'}
+              data-layer-has-mask={hasMask ? 'true' : 'false'}
               data-layer-selected={isSelected ? 'true' : 'false'}
+              data-layer-editing-target={
+                isEditingThisMask
+                  ? 'mask'
+                  : isSelected
+                    ? layer.type === 'adjustment'
+                      ? 'adjustment'
+                      : 'pixels'
+                    : 'none'
+              }
               data-layer-dragging={isBeingDragged ? 'true' : 'false'}
               onPointerDown={(e) => beginRowPointerDrag(e, layer)}
+              onContextMenu={(e) => handleLayerRowContextMenu(e, layer, layerIdx)}
               onClick={() => {
                 if (suppressClickRef.current) return;
                 selectLayer(layer.id);
               }}
               className={cn(
-                'group relative flex items-center gap-1.5 rounded-none border px-1.5 py-1.5 transition-colors select-none touch-none',
-                isSelected
-                  ? 'border-[#84cc16]/75 bg-[#1c2319] shadow-[inset_2px_0_0_0_#84cc16]'
-                  : 'border-[#262b34]/70 bg-[#1a1e24]/60 hover:border-[#343b48] hover:bg-[#1f242c]',
+                'group relative flex items-center gap-1 rounded-none border px-1.5 py-1.5 transition-colors select-none touch-none',
+                layer.type === 'adjustment'
+                  ? isSelected
+                    ? isEditingThisMask
+                      ? 'border-[#a3e635]/85 bg-[#1b2220] shadow-[inset_3px_0_0_0_#e8ecf2]'
+                      : 'border-[#84cc16] bg-[#1f2c1a] shadow-[inset_3px_0_0_0_#84cc16]'
+                    : 'border-[#334028] bg-[#171f16]/90 shadow-[inset_2px_0_0_0_#4d7c0f] hover:border-[#4b6334] hover:bg-[#1d271a]'
+                  : isSelected
+                    ? isEditingThisMask
+                      ? 'border-[#84cc16]/75 bg-[#1a2122] shadow-[inset_3px_0_0_0_#e8ecf2]'
+                      : 'border-[#84cc16]/75 bg-[#1c2319] shadow-[inset_2px_0_0_0_#84cc16]'
+                    : 'border-[#262b34]/70 bg-[#1a1e24]/60 hover:border-[#343b48] hover:bg-[#1f242c]',
                 isDimmedByIsolation && 'opacity-45',
                 isBeingDragged && 'opacity-35 ring-1 ring-[#a3e635]/60',
                 !isEditing && 'cursor-grab active:cursor-grabbing',
@@ -825,14 +1416,58 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 </TooltipContent>
               </Tooltip>
 
-              {/* Live Pixel Thumbnail */}
-              <LayerThumbnail
-                layerId={layer.id}
-                format={format}
-                textureVersion={textureVersion}
-              />
+              {/* Live Pixel Thumbnail OR Adjustment Icon + Optional Linked Mask Thumbnail */}
+              <div className="flex shrink-0 items-center">
+                {layer.type === 'adjustment' ? (
+                  <AdjustmentThumbnail
+                    layer={layer}
+                    isSelected={isSelected}
+                    isEditingAdjustment={isSelected && !isEditingThisMask}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      exitMaskEditing(layer.id);
+                    }}
+                  />
+                ) : (
+                  <LayerThumbnail
+                    layerId={layer.id}
+                    layerName={layer.name}
+                    format={format}
+                    textureVersion={textureVersion}
+                    hasMask={hasMask}
+                    isSelected={isSelected}
+                    isEditingPixels={isSelected && !isEditingThisMask}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      exitMaskEditing(layer.id);
+                    }}
+                  />
+                )}
+                {hasMask && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'h-px w-1.5 shrink-0',
+                        layer.maskEnabled === false ? 'bg-[#7f1d1d]' : 'bg-[#4d5d40]',
+                      )}
+                    />
+                    <MaskThumbnail
+                      layer={layer}
+                      format={format}
+                      textureVersion={textureVersion}
+                      isEditingMask={isEditingThisMask}
+                      onContextMenu={(e) => handleMaskContextMenu(e, layer)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMaskEditing(layer.id);
+                      }}
+                    />
+                  </>
+                )}
+              </div>
 
-              {/* Layer Name & Optional Metadata */}
+              {/* Layer Name & Clear Kind/Mode Metadata */}
               <div
                 className="min-w-0 flex-1"
                 onDoubleClick={(e) => {
@@ -859,7 +1494,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   />
                 ) : (
                   <>
-                    <div className="flex items-center gap-1 min-w-0">
+                    <div className="flex min-w-0 items-center gap-1">
                       <span
                         className={cn(
                           'truncate text-[11px] font-medium',
@@ -874,49 +1509,99 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                         </span>
                       )}
                     </div>
-                    {metaNote && (
-                      <div className="truncate font-[var(--font-mono)] text-[9px] text-[#7c8796]">
-                        {metaNote}
+                    {layer.type === 'adjustment' ? (
+                      <div className="flex min-w-0 items-center gap-1 truncate font-[var(--font-mono)] text-[9px]">
+                        <span
+                          className={cn(
+                            'truncate',
+                            isEditingThisMask
+                              ? 'font-semibold text-[#e8ecf2]'
+                              : ADJUSTMENT_VISUALS[layer.adjustmentType ?? 'recolor'].iconColor,
+                          )}
+                        >
+                          {isEditingThisMask
+                            ? 'Editing Mask'
+                            : ADJUSTMENT_VISUALS[layer.adjustmentType ?? 'recolor'].label}
+                        </span>
+                        {hasMask && layer.maskEnabled === false && (
+                          <span className="shrink-0 text-[#f87171]">· No Mask</span>
+                        )}
+                        {hasMask && layer.maskInverted && layer.maskEnabled !== false && (
+                          <span className="shrink-0 text-[#98a2b1]">· Inv</span>
+                        )}
                       </div>
+                    ) : (
+                      (metaNote || isEditingThisMask || (hasMask && (layer.maskEnabled === false || layer.maskInverted))) && (
+                        <div className="flex min-w-0 items-center gap-1 truncate font-[var(--font-mono)] text-[9px] text-[#7c8796]">
+                          <span className={cn('truncate', isEditingThisMask && 'font-semibold text-[#e8ecf2]')}>
+                            {isEditingThisMask ? 'Editing Mask' : metaNote ?? 'Masked'}
+                          </span>
+                          {hasMask && layer.maskEnabled === false && (
+                            <span className="shrink-0 text-[#f87171]">· Off</span>
+                          )}
+                          {hasMask && layer.maskInverted && layer.maskEnabled !== false && (
+                            <span className="shrink-0 text-[#98a2b1]">· Inv</span>
+                          )}
+                        </div>
+                      )
                     )}
                   </>
                 )}
               </div>
 
-              {/* Lock Toggle */}
-              <button
-                type="button"
-                aria-label={`${layer.locked ? 'Unlock' : 'Lock'} ${layer.name}`}
-                aria-pressed={layer.locked}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleLayerLock(layer.id);
-                }}
+              {/* Lock & Context Actions (overlay on hover/focus so masked layer names stay readable) */}
+              <div
                 className={cn(
-                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-none border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
-                  layer.locked
-                    ? 'text-[#fbbf24] hover:border-[#f59e0b]/45 hover:bg-[#2a2417]'
-                    : 'text-[#555e6e] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#c5ccd7]',
+                  'absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5 rounded-none pl-1.5 transition-opacity',
+                  layer.locked || rowMenuId === layer.id
+                    ? 'opacity-100'
+                    : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
+                  layer.type === 'adjustment'
+                    ? isSelected
+                      ? isEditingThisMask
+                        ? 'bg-[#1b2220]/95'
+                        : 'bg-[#1f2c1a]/95'
+                      : 'bg-[#171f16]/95 group-hover:bg-[#1d271a]/95'
+                    : isSelected
+                      ? isEditingThisMask
+                        ? 'bg-[#1a2122]/95'
+                        : 'bg-[#1c2319]/95'
+                      : 'bg-[#1a1e24]/95 group-hover:bg-[#1f242c]/95',
                 )}
               >
-                {layer.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-              </button>
+                <button
+                  type="button"
+                  aria-label={`${layer.locked ? 'Unlock' : 'Lock'} ${layer.name}`}
+                  aria-pressed={layer.locked}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleLayerLock(layer.id);
+                  }}
+                  className={cn(
+                    'flex h-5 w-5 shrink-0 items-center justify-center rounded-none border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                    layer.locked
+                      ? 'text-[#fbbf24] hover:border-[#f59e0b]/45 hover:bg-[#2a2417]'
+                      : 'text-[#8f98a6] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                  )}
+                >
+                  {layer.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                </button>
 
-              {/* Row Context Menu */}
-              <Popover
-                open={rowMenuId === layer.id}
-                onOpenChange={(open) => setRowMenuId(open ? layer.id : null)}
-              >
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={`More actions for ${layer.name}`}
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex h-5 w-4 shrink-0 items-center justify-center rounded-none border border-transparent text-[#6d7787] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
-                  >
-                    <MoreHorizontal className="h-3 w-3" />
-                  </button>
-                </PopoverTrigger>
+                {/* Row Context Menu */}
+                <Popover
+                  open={rowMenuId === layer.id}
+                  onOpenChange={(open) => setRowMenuId(open ? layer.id : null)}
+                >
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label={`More actions for ${layer.name}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-none border border-transparent text-[#8f98a6] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
+                    >
+                      <MoreHorizontal className="h-3 w-3" />
+                    </button>
+                  </PopoverTrigger>
                 <PopoverContent
                   align="end"
                   sideOffset={4}
@@ -957,14 +1642,132 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   >
                     <span>{layer.locked ? 'Unlock' : 'Lock'}</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={layer.locked}
-                    onClick={() => openColorAdjustForLayer(layer.id)}
-                    className="studio-menu-item justify-start px-2 py-1"
-                  >
-                    <span>Adjust Colors…</span>
-                  </button>
+                  <div className="my-1 h-px bg-[#262b34]" />
+                  {!hasMask ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`layer-menu-add-white-mask-${layer.id}`}
+                        onClick={() => handleAddMask(layer, 'white')}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Add White Mask</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`layer-menu-add-black-mask-${layer.id}`}
+                        onClick={() => handleAddMask(layer, 'black')}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Add Black Mask</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selection}
+                        data-testid={`layer-menu-add-selection-mask-${layer.id}`}
+                        onClick={() => handleAddMask(layer, 'selection')}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Add Mask from Selection</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRowMenuId(null);
+                          toggleMaskEditing(layer.id);
+                        }}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>{isEditingThisMask ? 'Exit Mask Edit' : 'Edit Mask'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRowMenuId(null);
+                          toggleMaskVisible(layer.id);
+                        }}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>{layer.maskVisible ? 'Hide Mask Overlay' : 'View Mask'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRowMenuId(null);
+                          toggleMaskEnabled(layer.id);
+                        }}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>
+                          {layer.maskEnabled === false ? 'Enable Mask' : 'Disable Mask'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRowMenuId(null);
+                          toggleMaskInvert(layer.id);
+                        }}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Invert Mask</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={layer.locked}
+                        onClick={() => {
+                          setRowMenuId(null);
+                          resetLayerMask(layer.id, 'white');
+                        }}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Clear Mask (White)</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={layer.locked}
+                        onClick={() => {
+                          setRowMenuId(null);
+                          resetLayerMask(layer.id, 'black');
+                        }}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Fill Mask Black</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selection}
+                        onClick={() => handleAddMask(layer, 'selection')}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Mask from Selection</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`layer-menu-delete-mask-${layer.id}`}
+                        onClick={() => handleDeleteMask(layer)}
+                        className="studio-menu-item studio-menu-item-destructive justify-start px-2 py-1"
+                      >
+                        <span>Delete Mask</span>
+                      </button>
+                    </>
+                  )}
+                  {layer.type !== 'adjustment' && (
+                    <>
+                      <div className="my-1 h-px bg-[#262b34]" />
+                      <button
+                        type="button"
+                        disabled={layer.locked}
+                        onClick={() => openColorAdjustForLayer(layer.id)}
+                        className="studio-menu-item justify-start px-2 py-1"
+                      >
+                        <span>Adjust Colors…</span>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     disabled={layerIdx <= 0}
@@ -983,7 +1786,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                     <span>Delete</span>
                   </button>
                 </PopoverContent>
-              </Popover>
+                </Popover>
+              </div>
             </div>
           );
         })}
@@ -1041,6 +1845,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
         </div>
       )}
 
+      {/* Docked Adjustment Settings Panel when an adjustment layer is selected */}
+      {selectedLayer && selectedLayer.type === 'adjustment' && (
+        <AdjustmentSettingsPanel layer={selectedLayer} />
+      )}
+
       {/* Bottom Quick Action Bar + Photoshop-Style Trash Bin Drop Target */}
       <div className="flex h-10 shrink-0 items-center justify-between border-t border-[#262b34] bg-[#13161b] px-2">
         <div className="flex items-center gap-1">
@@ -1086,9 +1895,91 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               />
             </TooltipContent>
           </Tooltip>
+
+          {/* Compact Universal Add Mask Menu */}
+          <Popover open={maskMenuOpen} onOpenChange={setMaskMenuOpen}>
+            <Tooltip open={maskMenuOpen ? false : undefined}>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={!selectedLayer}
+                    aria-label="Add or replace layer mask"
+                    aria-expanded={maskMenuOpen}
+                    data-testid="layer-add-mask-btn"
+                    className={cn(
+                      'flex h-7 w-7 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16] disabled:cursor-not-allowed disabled:opacity-35',
+                      selectedHasMask
+                        ? 'border-[#3c4a26] bg-[#1c2418] text-[#a3e635] hover:border-[#84cc16]'
+                        : maskMenuOpen
+                          ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264]'
+                          : 'border-transparent text-[#98a2b1] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#a3e635]',
+                    )}
+                  >
+                    <Scan className="h-3.5 w-3.5" />
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel
+                  label={selectedHasMask ? 'Replace Layer Mask' : 'Add Layer Mask'}
+                  description="White, black, or from 2D selection"
+                />
+              </TooltipContent>
+            </Tooltip>
+            <PopoverContent align="start" side="top" sideOffset={6} className="w-52 p-1">
+              <button
+                type="button"
+                data-testid="add-mask-white-btn"
+                onClick={() => selectedLayer && handleAddMask(selectedLayer, 'white')}
+                className="studio-menu-item justify-start px-2"
+              >
+                <span className="h-3 w-3 shrink-0 border border-[#64748b] bg-[#f8fafc]" />
+                <span>{selectedHasMask ? 'Replace with White Mask' : 'Add White Mask'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="add-mask-black-btn"
+                onClick={() => selectedLayer && handleAddMask(selectedLayer, 'black')}
+                className="studio-menu-item justify-start px-2"
+              >
+                <span className="h-3 w-3 shrink-0 border border-[#64748b] bg-[#0b0d10]" />
+                <span>{selectedHasMask ? 'Replace with Black Mask' : 'Add Black Mask'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="add-mask-selection-btn"
+                disabled={!selection}
+                onClick={() => selectedLayer && handleAddMask(selectedLayer, 'selection')}
+                className="studio-menu-item justify-start px-2"
+              >
+                <BoxSelect className="h-3.5 w-3.5 shrink-0 text-[#a3e635]" />
+                <span>
+                  {selectedHasMask ? 'Replace from Selection' : 'Add Mask from Selection'}
+                </span>
+              </button>
+              {selectedHasMask && selectedLayer && (
+                <>
+                  <div className="my-1 h-px bg-[#262b34]" />
+                  <button
+                    type="button"
+                    data-testid="delete-mask-menu-btn"
+                    onClick={() => {
+                      setMaskMenuOpen(false);
+                      handleDeleteMask(selectedLayer);
+                    }}
+                    className="studio-menu-item studio-menu-item-destructive justify-start px-2"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Delete Mask</span>
+                  </button>
+                </>
+              )}
+            </PopoverContent>
+          </Popover>
         </div>
 
-        {/* Trash Bin: clickable for selected layer AND live drop target for dragged layers */}
+        {/* Trash Bin: deletes active mask when mask-editing, otherwise deletes selected layer or drop target */}
         <Tooltip>
           <TooltipTrigger asChild>
             <span
@@ -1099,13 +1990,22 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 ref={trashZoneRef}
                 type="button"
                 disabled={!isDraggingAny && !selectedDeleteCheck.allowed}
-                aria-label="Delete layer or drop layer here to delete"
+                aria-label={
+                  isDeletingActiveMask
+                    ? `Delete mask on ${selectedLayer?.name}`
+                    : 'Delete layer or drop layer here to delete'
+                }
                 data-testid="layer-delete-btn"
+                data-trash-mode={isDeletingActiveMask ? 'mask' : 'layer'}
                 data-trash-active={activeDrag?.overTrash ? 'true' : 'false'}
                 data-trash-allowed={
                   activeDrag ? (activeDrag.canTrash ? 'true' : 'false') : String(selectedDeleteCheck.allowed)
                 }
-                onClick={() => selectedLayer && handleDelete(selectedLayer)}
+                onClick={() => {
+                  if (!selectedLayer) return;
+                  if (isDeletingActiveMask) handleDeleteMask(selectedLayer);
+                  else handleDelete(selectedLayer);
+                }}
                 className={cn(
                   'flex h-7 items-center justify-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   activeDrag?.overTrash
@@ -1116,7 +2016,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       ? activeDrag?.canTrash
                         ? 'border-dashed border-[#ef4444]/40 bg-[#231414]/60 text-[#fca5a5]'
                         : 'border-dashed border-[#5a503a] text-[#8f8368]'
-                      : 'border-transparent text-[#98a2b1] hover:border-[#7f1d1d] hover:bg-[#2b1a1a] hover:text-[#f87171] disabled:cursor-not-allowed disabled:opacity-35',
+                      : isDeletingActiveMask
+                        ? 'border-[#7f1d1d]/70 bg-[#231414]/50 text-[#fca5a5] hover:border-[#ef4444] hover:bg-[#3a1616]'
+                        : 'border-transparent text-[#98a2b1] hover:border-[#7f1d1d] hover:bg-[#2b1a1a] hover:text-[#f87171] disabled:cursor-not-allowed disabled:opacity-35',
                 )}
               >
                 {activeDrag?.overTrash && !activeDrag.canTrash ? (
@@ -1124,7 +2026,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 ) : (
                   <Trash2 className="h-3.5 w-3.5" />
                 )}
-                {isDraggingAny && (
+                {isDraggingAny ? (
                   <span>
                     {activeDrag?.overTrash
                       ? activeDrag.canTrash
@@ -1134,18 +2036,28 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                         ? 'Trash'
                         : 'Last layer'}
                   </span>
-                )}
+                ) : isDeletingActiveMask ? (
+                  <span className="text-[9px] font-medium">Mask</span>
+                ) : null}
               </button>
             </span>
           </TooltipTrigger>
           <TooltipContent side="top" align="end">
             <TooltipLabel
               label={
-                selectedDeleteCheck.allowed
-                  ? 'Delete Layer'
-                  : selectedDeleteCheck.reason || 'Cannot delete layer'
+                isDeletingActiveMask
+                  ? 'Delete Layer Mask'
+                  : selectedDeleteCheck.allowed
+                    ? 'Delete Layer'
+                    : selectedDeleteCheck.reason || 'Cannot delete layer'
               }
-              description={selectedDeleteCheck.allowed ? 'Click or drag a layer here' : undefined}
+              description={
+                isDeletingActiveMask
+                  ? 'Removes mask without altering layer pixels'
+                  : selectedDeleteCheck.allowed
+                    ? 'Click or drag a layer here'
+                    : undefined
+              }
             />
           </TooltipContent>
         </Tooltip>

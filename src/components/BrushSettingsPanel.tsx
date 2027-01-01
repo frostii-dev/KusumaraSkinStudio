@@ -23,12 +23,15 @@ import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tool
 import { useToolStore } from '../stores/toolStore';
 import { getCompositeBuffer, useSkinStore } from '../stores/skinStore';
 import { useEditorStore } from '../stores/editorStore';
+import { openContextMenuFromEvent } from '../stores/contextMenuStore';
 import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import { BUILTIN_TEXTURE_PATTERNS } from '../engine/advancedBrushes';
 import { captureSelectionAsTextureStamp } from '../engine/skinDesignBrushes';
 import { enterSelectionTransform } from '../engine/selectionWorkflow';
 import { getEffectiveOrientationMode } from '../engine/brushOrientation';
 import { isToolSupportedIn3D } from '../engine/workspaceTools';
+import { buildBrushPresetContextMenu } from '../engine/contextMenuBuilders';
+import { shouldAllowNativeContextMenu } from '../engine/contextMenuRegistry';
 import type {
   BlendBrushMode,
   BrushOrientationMode,
@@ -168,7 +171,6 @@ export const BrushSettingsPanel: React.FC<{
   const [presetNameInput, setPresetNameInput] = useState('');
 
   const settings = useToolStore((s) => s.settingsByTool[tool]);
-  const primaryColor = useToolStore((s) => s.primaryColor);
   const mirror = useToolStore((s) => s.mirror);
   const selection = useToolStore((s) => s.selection);
   const cloneSource = useToolStore((s) => s.cloneSource);
@@ -1123,7 +1125,9 @@ export const BrushSettingsPanel: React.FC<{
               </span>
               <button
                 type="button"
-                onClick={() => addPaletteRemapRule(primaryColor, '#a3e635')}
+                onClick={() =>
+                  addPaletteRemapRule(useToolStore.getState().primaryColor, '#a3e635')
+                }
                 disabled={settings.paletteRemapRules.length >= 8}
                 aria-label="Add palette remap pair"
                 className="flex items-center gap-0.5 text-[10px] text-[#a3e635] hover:underline disabled:opacity-40"
@@ -1176,7 +1180,9 @@ export const BrushSettingsPanel: React.FC<{
                   <button
                     type="button"
                     onClick={() =>
-                      updatePaletteRemapRule(rule.id, { target: primaryColor })
+                      updatePaletteRemapRule(rule.id, {
+                        target: useToolStore.getState().primaryColor,
+                      })
                     }
                     aria-label={`Set rule ${idx + 1} target to foreground color`}
                     className="rounded-none border border-[#2b303a] bg-[#16191e] px-1 py-0.5 text-[9px] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]"
@@ -1638,7 +1644,36 @@ export const BrushSettingsPanel: React.FC<{
       )}
 
       {/* Brush Presets Management */}
-      <div className="space-y-1.5 border-t border-[#2b303a] pt-2.5" data-brush-presets={pane}>
+      <div
+        className="space-y-1.5 border-t border-[#2b303a] pt-2.5"
+        data-brush-presets={pane}
+        onContextMenu={(e) => {
+          if (shouldAllowNativeContextMenu(e.target)) return;
+          openContextMenuFromEvent(e, 'brush-presets', () =>
+            buildBrushPresetContextMenu({
+              toolLabel: cap.label,
+              activePreset,
+              onSavePreset: () => {
+                setPresetNameInput(`${cap.label} Preset`);
+                setPresetMode('save');
+              },
+              onRenamePreset: activePreset
+                ? () => {
+                    setPresetNameInput(activePreset.name);
+                    setPresetMode('rename');
+                  }
+                : undefined,
+              onDuplicatePreset: activePreset
+                ? () => duplicateBrushPreset(activePreset.id, pane)
+                : undefined,
+              onDeletePreset: activePreset
+                ? () => deleteBrushPreset(activePreset.id)
+                : undefined,
+              onResetToolSettings: () => restoreDefaultToolSettings(tool, pane),
+            }),
+          );
+        }}
+      >
         <div className="flex items-center justify-between">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7b8594]">
             Brush Presets

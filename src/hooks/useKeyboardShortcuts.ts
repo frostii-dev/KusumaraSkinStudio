@@ -11,6 +11,7 @@ import {
   deleteActiveSelectionPixels,
   enterSelectionTransform,
   pasteFromClipboard,
+  selectAllCanvas,
 } from '../engine/selectionWorkflow';
 import type { ToolId } from '../types/skin';
 
@@ -55,19 +56,21 @@ export function useKeyboardShortcuts({ onImport, onExport, onSaveProject }: Shor
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      const canClosest = Boolean(target && typeof target.closest === 'function');
       const inEditableInput = Boolean(
         target &&
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
             target.isContentEditable ||
-            target.closest('[role="combobox"], [role="listbox"], [role="option"], [role="menu"]')),
+            (canClosest &&
+              target.closest('[role="combobox"], [role="listbox"], [role="option"], [role="menu"]'))),
       );
 
       // Allow Enter/Escape to commit or cancel an active Transform Bar numeric input
       if (inEditableInput) {
         const isTransformBarInput = Boolean(
-          target?.closest('[data-testid="selection-transform-bar"]'),
+          canClosest && target?.closest('[data-testid="selection-transform-bar"]'),
         );
         if (isTransformBarInput && useToolStore.getState().transformSession) {
           if (e.key === 'Enter') {
@@ -124,6 +127,12 @@ export function useKeyboardShortcuts({ onImport, onExport, onSaveProject }: Shor
         } else {
           onSaveProject();
         }
+        return;
+      }
+
+      if (mod && key === 'a') {
+        e.preventDefault();
+        selectAllCanvas();
         return;
       }
 

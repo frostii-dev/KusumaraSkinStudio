@@ -1,6 +1,7 @@
 import * as React from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { shouldAllowNativeContextMenu } from '@/src/engine/contextMenuRegistry';
 import { cn } from '@/src/lib/utils';
 
 export const Select = SelectPrimitive.Root;
@@ -77,20 +78,38 @@ SelectScrollDownButton.displayName = SelectPrimitive.ScrollDownButton.displayNam
 export const SelectContent = React.forwardRef<
   React.ComponentRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = 'popper', sideOffset = 4, collisionPadding = 8, ...props }, ref) => (
-  <SelectPrimitive.Portal>
-    <SelectPrimitive.Content
-      ref={ref}
-      position={position}
-      sideOffset={sideOffset}
-      collisionPadding={collisionPadding}
-      className={cn(
-        'relative z-[80] max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-none border border-[#343b48] bg-[#16191e]/98 text-[#e8ecf2] shadow-2xl shadow-black/75 backdrop-blur-md',
-        'data-[state=open]:animate-in data-[state=closed]:animate-out',
-        className,
-      )}
-      {...props}
-    >
+>(
+  (
+    {
+      className,
+      children,
+      position = 'popper',
+      sideOffset = 4,
+      collisionPadding = 8,
+      onContextMenu,
+      ...props
+    },
+    ref,
+  ) => (
+    <SelectPrimitive.Portal>
+      <SelectPrimitive.Content
+        ref={ref}
+        position={position}
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        onContextMenu={(e) => {
+          if (!shouldAllowNativeContextMenu(e.target)) {
+            e.preventDefault();
+          }
+          onContextMenu?.(e);
+        }}
+        className={cn(
+          'relative z-[80] max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-none border border-[#343b48] bg-[#16191e]/98 text-[#e8ecf2] shadow-2xl shadow-black/75 backdrop-blur-md',
+          'data-[state=open]:animate-in data-[state=closed]:animate-out',
+          className,
+        )}
+        {...props}
+      >
       <SelectScrollUpButton />
       <SelectPrimitive.Viewport
         className={cn(

@@ -24,7 +24,13 @@ import {
   pasteFromClipboard,
   resetSelectionTransform,
 } from '../engine/selectionWorkflow';
+import { useSkinStore } from '../stores/skinStore';
+import { useEditorStore } from '../stores/editorStore';
+import { openContextMenuFromEvent } from '../stores/contextMenuStore';
+import { buildCanvas2dContextMenu } from '../engine/contextMenuBuilders';
+import { shouldAllowNativeContextMenu } from '../engine/contextMenuRegistry';
 import { wrapAngleDeg } from '../engine/selectionTransform';
+import { fillActiveSelectionWithFg, selectAllCanvas } from '../engine/selectionWorkflow';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
@@ -38,6 +44,88 @@ export const SelectionBar: React.FC = () => {
   const clipboard = useToolStore((s) => s.clipboard);
   const setSelection = useToolStore((s) => s.setSelection);
 
+  const openSelectionContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (shouldAllowNativeContextMenu(e.target)) return;
+    openContextMenuFromEvent(e, 'selection-bar', () => {
+      const skin = useSkinStore.getState();
+      const tool = useToolStore.getState();
+      const ed = useEditorStore.getState();
+      const layer = skin.layers.find((l) => l.id === skin.selectedLayerId) ?? skin.layers[0];
+      const isMaskEditing = Boolean(layer && skin.activeMaskLayerId === layer.id);
+      return buildCanvas2dContextMenu({
+        hasSelection: Boolean(tool.selection || tool.transformSession),
+        hasClipboard: Boolean(tool.clipboard),
+        isTransforming: Boolean(tool.transformSession),
+        hasTransformSession: Boolean(tool.transformSession),
+        isLocked: Boolean(layer?.locked),
+        isAdjustment: layer?.type === 'adjustment',
+        isMaskEditing,
+        hasMask: Boolean(layer && layer.maskEnabled !== undefined),
+        canUndo: skin.undoCount > 0,
+        canRedo: skin.redoCount > 0,
+        hasOpaqueSample: false,
+        sampleHex: null,
+        uvFaceLabel: null,
+        activeUvRegion: skin.activeUvRegion,
+        showPixelGrid: ed.showPixelGrid2d,
+        showRegionOutlines: ed.showRegionOutlines2d,
+        showRegionLabels: ed.showRegionLabels2d,
+        mode2dPan: ed.mode2d === 'pan',
+        zoom: ed.zoom2d,
+        onCut: () => cutActiveSelection(),
+        onCopy: () => copyActiveSelection(),
+        onPaste: () => pasteFromClipboard(),
+        onDeleteSelectionPixels: () => deleteActiveSelectionPixels(),
+        onSelectAll: () => selectAllCanvas(),
+        onSelectUvFace: () => {},
+        onFillSelection: () => fillActiveSelectionWithFg(),
+        onAddMaskFromSelection: () => {
+          if (layer) skin.addLayerMask(layer.id, 'selection', tool.selection);
+        },
+        onDeselect: () => {
+          if (useToolStore.getState().transformSession) cancelSelectionTransform();
+          setSelection(null);
+        },
+        onEnterTransform: () => enterSelectionTransform(),
+        onTransformFlipH: () => {
+          const cur = useToolStore.getState().transformSession?.transform;
+          applySelectionTransformState({ flipH: !(cur?.flipH ?? false) });
+        },
+        onTransformFlipV: () => {
+          const cur = useToolStore.getState().transformSession?.transform;
+          applySelectionTransformState({ flipV: !(cur?.flipV ?? false) });
+        },
+        onTransformRotate90: () => {
+          const cur = useToolStore.getState().transformSession?.transform.angleDeg ?? 0;
+          applySelectionTransformState({ angleDeg: wrapAngleDeg(cur + 90) });
+        },
+        onTransformRotate180: () => {
+          const cur = useToolStore.getState().transformSession?.transform.angleDeg ?? 0;
+          applySelectionTransformState({ angleDeg: wrapAngleDeg(cur + 180) });
+        },
+        onTransformRotate270: () => {
+          const cur = useToolStore.getState().transformSession?.transform.angleDeg ?? 0;
+          applySelectionTransformState({ angleDeg: wrapAngleDeg(cur + 270) });
+        },
+        onTransformCommit: () => commitSelectionTransform(),
+        onTransformCancel: () => cancelSelectionTransform(),
+        onTransformReset: () => resetSelectionTransform(),
+        onSampleColor: () => {},
+        onUndo: () => skin.undo(),
+        onRedo: () => skin.redo(),
+        onFitView: () => ed.requestFit2d(),
+        onResetPan: () => ed.requestFit2d(),
+        onZoomIn: () => ed.stepZoom2d(1),
+        onZoomOut: () => ed.stepZoom2d(-1),
+        onTogglePanMode: () => ed.setMode2d(ed.mode2d === 'pan' ? 'tool' : 'pan'),
+        onTogglePixelGrid: () => ed.togglePixelGrid2d(),
+        onToggleRegionOutlines: () => ed.toggleRegionOutlines2d(),
+        onToggleRegionLabels: () => ed.toggleRegionLabels2d(),
+        onSetUvRegion: (region) => skin.setActiveUvRegion(region),
+      });
+    });
+  };
+
   if (!selection && !transformSession) {
     return null;
   }
@@ -48,6 +136,7 @@ export const SelectionBar: React.FC = () => {
         data-testid="selection-bar"
         onPointerDown={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
+        onContextMenu={openSelectionContextMenu}
         className="pointer-events-auto absolute inset-x-0 top-0 z-30 flex min-h-8 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e]/95 px-2.5 py-1 backdrop-blur-sm"
       >
         <div className="flex items-center gap-2 text-[10px]">
@@ -189,6 +278,7 @@ export const SelectionBar: React.FC = () => {
       data-testid="selection-transform-bar"
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
+      onContextMenu={openSelectionContextMenu}
       className="pointer-events-auto absolute inset-x-0 top-0 z-30 flex min-h-8 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#84cc16]/45 bg-[#16191e]/95 px-2.5 py-1 backdrop-blur-sm"
     >
       {/* Dimensions & Angle Inputs + 90/180/270 Presets + Flip */}

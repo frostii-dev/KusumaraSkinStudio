@@ -209,6 +209,44 @@ export type ImportSkinMode =
   | 'replace-layer'
   | 'replace-project';
 
+export type AdjustmentType = 'recolor' | 'curves' | 'hsv';
+
+export interface RecolorParams {
+  sourceColor: string;
+  targetColor: string;
+  hueShift: number;
+  saturation: number;
+  lightness: number;
+  tolerance: number;
+  preserveLuminance: boolean;
+  strength: number;
+  /** When true (default), limits recolor to colors near sourceColor; when false, recolors all pixels inside the mask while preserving shading. */
+  selective?: boolean;
+}
+
+export interface CurvesPoint {
+  x: number;
+  y: number;
+}
+
+export interface CurvesParams {
+  channel: 'rgb' | 'r' | 'g' | 'b';
+  pointsRgb: CurvesPoint[];
+  pointsR: CurvesPoint[];
+  pointsG: CurvesPoint[];
+  pointsB: CurvesPoint[];
+}
+
+export interface HsvParams {
+  hue: number;
+  saturation: number;
+  vibrance: number;
+  lightness: number;
+  colorize: boolean;
+  colorizeColor: string;
+  strength: number;
+}
+
 export interface SkinLayer {
   id: string;
   name: string;
@@ -219,11 +257,29 @@ export interface SkinLayer {
   isBase?: boolean;
   /** Tracks whether a Base Skin layer has been edited/replaced since blank creation. */
   isModified?: boolean;
+  /** Layer kind — omitted or 'paint' for standard raster layers, 'adjustment' for non-destructive adjustment layers. */
+  type?: 'paint' | 'adjustment';
+  adjustmentType?: AdjustmentType;
+  recolor?: RecolorParams;
+  curves?: CurvesParams;
+  hsv?: HsvParams;
+  /** Whether the layer mask is active (defaults to true when omitted). */
+  maskEnabled?: boolean;
+  /** Whether the grayscale mask overlay preview is shown in the 2D canvas. */
+  maskVisible?: boolean;
+  /** Whether the layer mask is inverted during evaluation. */
+  maskInverted?: boolean;
+}
+
+export interface AdjustmentLayerMeta extends SkinLayer {
+  type: 'adjustment';
+  adjustmentType: AdjustmentType;
 }
 
 export interface LayerSnapshot {
   layer: SkinLayer;
   buffer: Uint8ClampedArray;
+  maskBuffer?: Uint8ClampedArray;
 }
 
 export interface LayerState {
@@ -271,6 +327,7 @@ export type HistoryEntry =
       changes: PixelChange[];
       prevIsModified?: boolean;
       nextIsModified?: boolean;
+      isMask?: boolean;
     }
   | {
       kind: 'layer-add';
@@ -298,13 +355,39 @@ export type HistoryEntry =
       before: Partial<
         Pick<
           SkinLayer,
-          'name' | 'visible' | 'opacity' | 'blendMode' | 'locked' | 'isBase' | 'isModified'
+          | 'name'
+          | 'visible'
+          | 'opacity'
+          | 'blendMode'
+          | 'locked'
+          | 'isBase'
+          | 'isModified'
+          | 'adjustmentType'
+          | 'recolor'
+          | 'curves'
+          | 'hsv'
+          | 'maskEnabled'
+          | 'maskVisible'
+          | 'maskInverted'
         >
       >;
       after: Partial<
         Pick<
           SkinLayer,
-          'name' | 'visible' | 'opacity' | 'blendMode' | 'locked' | 'isBase' | 'isModified'
+          | 'name'
+          | 'visible'
+          | 'opacity'
+          | 'blendMode'
+          | 'locked'
+          | 'isBase'
+          | 'isModified'
+          | 'adjustmentType'
+          | 'recolor'
+          | 'curves'
+          | 'hsv'
+          | 'maskEnabled'
+          | 'maskVisible'
+          | 'maskInverted'
         >
       >;
     }
@@ -344,6 +427,18 @@ export type HistoryEntry =
       afterSelectedLayerId: string;
       beforeIsolatedLayerId?: string | null;
       afterIsolatedLayerId?: string | null;
+    }
+  | {
+      kind: 'layer-mask';
+      id: number;
+      label: string;
+      layerId: string;
+      beforeMask?: Uint8ClampedArray;
+      afterMask?: Uint8ClampedArray;
+      beforeMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>>;
+      afterMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>>;
+      beforeActiveMaskLayerId: string | null;
+      afterActiveMaskLayerId: string | null;
     };
 
 export interface MirrorSettings {

@@ -1,5 +1,25 @@
 import type { HistoryEntry, LayerSnapshot, PixelChange, SkinLayer } from '../types/skin';
 
+export type LayerMetaPatch = Partial<
+  Pick<
+    SkinLayer,
+    | 'name'
+    | 'visible'
+    | 'opacity'
+    | 'blendMode'
+    | 'locked'
+    | 'isBase'
+    | 'isModified'
+    | 'adjustmentType'
+    | 'recolor'
+    | 'curves'
+    | 'hsv'
+    | 'maskEnabled'
+    | 'maskVisible'
+    | 'maskInverted'
+  >
+>;
+
 export type HistoryEntryInput =
   | {
       kind: 'pixels';
@@ -8,6 +28,7 @@ export type HistoryEntryInput =
       changes: PixelChange[];
       prevIsModified?: boolean;
       nextIsModified?: boolean;
+      isMask?: boolean;
     }
   | {
       kind: 'layer-add';
@@ -29,18 +50,8 @@ export type HistoryEntryInput =
       kind: 'layer-meta';
       label: string;
       layerId: string;
-      before: Partial<
-        Pick<
-          SkinLayer,
-          'name' | 'visible' | 'opacity' | 'blendMode' | 'locked' | 'isBase' | 'isModified'
-        >
-      >;
-      after: Partial<
-        Pick<
-          SkinLayer,
-          'name' | 'visible' | 'opacity' | 'blendMode' | 'locked' | 'isBase' | 'isModified'
-        >
-      >;
+      before: LayerMetaPatch;
+      after: LayerMetaPatch;
     }
   | {
       kind: 'layer-reorder';
@@ -75,6 +86,17 @@ export type HistoryEntryInput =
       afterSelectedLayerId: string;
       beforeIsolatedLayerId?: string | null;
       afterIsolatedLayerId?: string | null;
+    }
+  | {
+      kind: 'layer-mask';
+      label: string;
+      layerId: string;
+      beforeMask?: Uint8ClampedArray;
+      afterMask?: Uint8ClampedArray;
+      beforeMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>>;
+      afterMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>>;
+      beforeActiveMaskLayerId: string | null;
+      afterActiveMaskLayerId: string | null;
     };
 
 export class HistoryManager {
@@ -103,9 +125,14 @@ export class HistoryManager {
   }
 
   /**
-   * Records a sparse pixel diff on a single layer (no full-layer cloning).
+   * Records a sparse pixel diff on a single layer or mask (no full-layer cloning).
    */
-  push(label: string, layerId: string, changes: PixelChange[]): boolean {
+  push(
+    label: string,
+    layerId: string,
+    changes: PixelChange[],
+    isMask?: boolean,
+  ): boolean {
     const meaningful = changes.filter(
       (c) =>
         c.oldR !== c.newR ||
@@ -121,6 +148,7 @@ export class HistoryManager {
       label,
       layerId,
       changes: meaningful,
+      ...(isMask ? { isMask: true } : {}),
     });
   }
 
@@ -129,7 +157,28 @@ export class HistoryManager {
    */
   pushEntry(input: HistoryEntryInput): boolean {
     if (input.kind === 'pixels') {
-      return this.push(input.label, input.layerId, input.changes);
+      const meaningful = input.changes.filter(
+        (c) =>
+          c.oldR !== c.newR ||
+          c.oldG !== c.newG ||
+          c.oldB !== c.newB ||
+          c.oldA !== c.newA,
+      );
+      if (meaningful.length === 0) return false;
+      return this.commit({
+        kind: 'pixels',
+        id: this.nextId++,
+        label: input.label,
+        layerId: input.layerId,
+        changes: meaningful,
+        ...(input.prevIsModified !== undefined
+          ? { prevIsModified: input.prevIsModified }
+          : {}),
+        ...(input.nextIsModified !== undefined
+          ? { nextIsModified: input.nextIsModified }
+          : {}),
+        ...(input.isMask ? { isMask: true } : {}),
+      });
     }
     if (input.kind === 'layer-reorder') {
       const same =
@@ -158,14 +207,14 @@ export class HistoryManager {
   }
 
   /**
-   * Coalesces rapid consecutive metadata updates (e.g. dragging an opacity slider)
+   * Coalesces rapid consecutive metadata updates (e.g. dragging an opacity or adjustment slider)
    * on the same layer and property so Undo jumps cleanly back to the drag start.
    */
   pushMetaCoalesced(
     label: string,
     layerId: string,
-    before: Partial<Pick<SkinLayer, 'name' | 'visible' | 'opacity' | 'blendMode' | 'locked'>>,
-    after: Partial<Pick<SkinLayer, 'name' | 'visible' | 'opacity' | 'blendMode' | 'locked'>>,
+    before: LayerMetaPatch,
+    after: LayerMetaPatch,
   ): boolean {
     const keys = Object.keys(after) as Array<keyof typeof after>;
     if (keys.length === 0 || keys.every((k) => before[k] === after[k])) return false;

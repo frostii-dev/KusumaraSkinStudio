@@ -1,12 +1,17 @@
 import { useEditorStore } from '../stores/editorStore';
 import {
   checkSelectedLayerEditable,
+  getActivePaintTarget,
   layerBuffers,
   useSkinStore,
 } from '../stores/skinStore';
 import { useToolStore } from '../stores/toolStore';
-import { cloneBuffer } from './SkinTexture';
+import { hexToRgba } from './colorUtils';
+import { applyPixelsToBuffer } from './PaintingEngine';
+import { cloneBuffer, getSkinHeight, SKIN_WIDTH } from './SkinTexture';
+import type { PixelChange } from '../types/skin';
 import {
+  clampSelectionToTexture,
   clearSelectionPixels,
   copySelectionToClipboard,
   createPasteTransformSession,
@@ -278,6 +283,91 @@ export function deleteActiveSelectionPixels(): boolean {
   if (changes.length > 0) {
     skinState.commitHistory('Clear Selection', skinState.selectedLayerId, changes);
     skinState.bumpTexture();
+  }
+  return true;
+}
+
+/**
+ * Selects the entire 2D skin canvas (or commits any active transform first).
+ */
+export function selectAllCanvas(): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) {
+    commitSelectionTransform();
+  }
+  const format = useSkinStore.getState().format;
+  const h = getSkinHeight(format);
+  useToolStore.getState().setSelection({ x: 0, y: 0, w: SKIN_WIDTH, h });
+  useEditorStore.getState().setMode2d('tool');
+  return true;
+}
+
+/**
+ * Fills the active 2D selection with the primary color on the active layer or layer mask.
+ */
+export function fillActiveSelectionWithFg(): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) {
+    commitSelectionTransform();
+  }
+  const activeSel = useToolStore.getState().selection;
+  if (!activeSel) {
+    useEditorStore.getState().showToast('Create a selection before filling');
+    return false;
+  }
+
+  const editable = checkSelectedLayerEditable();
+  if (!editable.ok) {
+    useEditorStore.getState().showToast(editable.reason || 'Selected layer cannot be edited');
+    return false;
+  }
+
+  const paintTarget = getActivePaintTarget();
+  if (!paintTarget) return false;
+
+  const skinState = useSkinStore.getState();
+  const clamped = clampSelectionToTexture(activeSel, skinState.format);
+  if (!clamped) return false;
+
+  const pixels: Array<{ x: number; y: number }> = [];
+  for (let sy = clamped.y; sy < clamped.y + clamped.h; sy++) {
+    for (let sx = clamped.x; sx < clamped.x + clamped.w; sx++) {
+      if (activeSel.mask && activeSel.mask[sy * SKIN_WIDTH + sx] !== 1) continue;
+      pixels.push({ x: sx, y: sy });
+    }
+  }
+  if (pixels.length === 0) return false;
+
+  const fillRgba = hexToRgba(toolState.primaryColor, 255);
+  const changeMap = new Map<number, PixelChange>();
+  applyPixelsToBuffer(
+    pixels,
+    fillRgba,
+    1,
+    false,
+    {
+      buffer: paintTarget.buffer,
+      format: skinState.format,
+      model: skinState.model,
+      layer: skinState.activeUvRegion,
+      mirror: { enabled: false, horizontal: false, vertical: false },
+      selection: activeSel,
+    },
+    changeMap,
+  );
+  const changes = Array.from(changeMap.values());
+  if (changes.length > 0) {
+    skinState.commitHistory(
+      paintTarget.isMask ? 'Fill Mask Selection' : 'Fill Selection',
+      paintTarget.layerId,
+      changes,
+      paintTarget.isMask,
+    );
+    skinState.bumpTexture();
+    if (!paintTarget.isMask) {
+      toolState.addRecentColor(toolState.primaryColor);
+    }
+    useEditorStore.getState().showToast('Filled selection', 'success');
   }
   return true;
 }

@@ -353,3 +353,87 @@ To cover distinct Minecraft skin detailing workflows without duplicating existin
 4. **Tests**:
    - `src/engine/selectionTransform.test.ts` — unit tests covering cardinal integer exactness, nearest-neighbor scaling & custom-angle zero-blur, H/V flips, irregular masks, transparent-pixel boundary persistence, `64×32` boundary clipping, opposite-anchor resize, gizmo handle hit-testing, and Copy/Cut/Paste/Clear operations.
 
+---
+
+## Non-Destructive Adjustment Layers & Editable Masks (`src/engine/adjustmentCompositor.ts`, `src/engine/curves.ts`, `src/engine/hsvAdjust.ts`, `src/engine/recolor.ts`, `src/components/AdjustmentSettingsPanel.tsx`)
+
+1. **Architecture & Non-Destructive Stack Evaluation**:
+   - Adjustment layers (`type: 'adjustment'`) sit directly inside the unified ordered `layers` stack (`SkinLayer`) alongside standard raster paint layers and never mutate the Base Skin or underlying pixel buffers.
+   - Supported adjustment engines:
+     - **Recolor (`recolor`)**: Matches chromatic or near-achromatic/grayscale source hues within feathered tolerance and remaps to target hue/shift/saturation/lightness with optional luminance preservation.
+     - **RGB Curves (`curves`)**: Evaluates overshoot-free Fritsch–Carlson monotonic cubic Hermite spline 256-entry LUTs (`buildCurvesLUT`) for master `RGB` plus independent `R`, `G`, and `B` channels, skipping identity curves for zero overhead.
+     - **Hue & Saturation (`hsv`)**: Adjusts hue rotation, saturation, vibrance (boosts muted tones proportionally), lightness, strength, and optional single-tint Colorize mode.
+   - `compositeLayerStack()` and `LayerCompositeCache` apply each visible adjustment layer in stack order to the composited buffer directly beneath it; isolating an adjustment layer previews it over the visible stack below so users can judge its effect clearly.
+   - `ExportDialog.tsx` passes `layerMasks` to `compositeLayerStack()` so exported Minecraft PNGs match the rendered preview verbatim.
+
+2. **Editable Grayscale RGBA Masks (`layerMasks`)**:
+   - Each adjustment layer owns a full-sheet RGBA mask buffer (`64×64×4` or `64×32×4`) stored in `layerMasks` (`src/stores/skinStore.ts`).
+   - `sampleMaskValue()` computes opacity from luminance × alpha (white = `255` reveal, black or erased `a = 0` = `0` hide, gray = proportional strength) and respects `maskInverted`.
+   - Clicking an adjustment layer's `32×32` `MaskThumbnail` or the **Paint Mask** button activates `activeMaskLayerId`, routing existing 2D (`TextureEditor.tsx`) and 3D (`SkinViewport.tsx`) brush tools through `getActivePaintTarget()` with a clear **Editing Mask** banner and **Exit** action.
+   - **View Mask** toggles a grayscale overlay preview (`buildMaskVisualizationBuffer`) on the 2D canvas without altering compositing or exports.
+
+3. **Undo/Redo & `.kssp` Persistence**:
+   - `HistoryManager` preserves `isMask?: boolean` and `prevIsModified`/`nextIsModified` on sparse `pixels` entries, stores `maskBuffer` snapshots on `layer-add`, `layer-delete`, and `layer-stack`, and coalesces slider/curve/color drags via `pushMetaCoalesced()`.
+   - `projectFormat.ts` serializes adjustment metadata (including `recolor.selective`, `maskEnabled`, `maskVisible`, and `maskInverted`) in `manifest.json` (skipping raster PNG creation for adjustment layers) and saves editable masks as lossless `masks/mask_NNN.png` files inside `.kssp` archives. Loading older `.kssp` archives without `maskFile` safely falls back to a full-white revealed mask and `maskEnabled: true`.
+
+4. **Adjustment Layer Visual Conventions & Controls (`LayerPanel.tsx`, `AdjustmentSettingsPanel.tsx`)**:
+   - Adjustment rows are visually distinguished from neutral pixel layers by a subtle tinted graphite-olive background, left accent border, and typed `32×32` `0px` adjustment icon thumbnails (**Recolor** `Palette` lime, **RGB Curves** `TrendingUp` sky, **Hue & Saturation** `SunMedium` amber) linked by a `1px` connector bar to a separate `32×32` `MaskThumbnail`.
+   - Clicking the **adjustment thumbnail** selects the layer and exits mask editing (`exitMaskEditing`) to open/focus adjustment parameters; clicking the **mask thumbnail** enters/toggles mask-editing mode (`toggleMaskEditing`). Active rings and row subtitles clearly indicate `Adjustment` vs `Editing Mask`, while disabled masks (`maskEnabled === false`) render a red cross overlay and bypass mask filtering without discarding painted mask data.
+   - `AdjustmentSettingsPanel.tsx` docks cleanly inside `LayerPanel.tsx` with an `Adjustment` / `Mask` mode switcher, `<CustomSelect>` type selector, `Enable/Disable Mask` button, and **Affinity Photo-style Recolor** controls (`Target Color`, optional `Limit to Source` selective range with `Source Color` + `Tolerance`, `Hue Shift`, `Saturation`, `Lightness`, `Strength`, and `Preserve Luminosity`).
+   - Recolor precomputes target/source HSL state once per buffer pass (`prepareRecolorContext`) and uses 9-step monotonic bisection to match each pixel's **Rec. 709 perceptual relative luminance** (`0.2126 R + 0.7152 G + 0.0722 B`) when `preserveLuminance` is enabled, keeping dark blue→red shadows, midtones, and highlights faithfully shaded rather than flattening to a solid tint. HSV similarly precomputes colorize HSL once per pass (`prepareHsvContext`).
+
+5. **Color-Picker State & Performance Architecture (`src/engine/colorPreviewBus.ts`, `src/components/ColorPicker.tsx`, `src/components/PaneColorPickerButton.tsx`)**:
+   - **Zero-React-rerender transient preview**: While dragging the SV gradient box or Hue slider, `ColorPicker.tsx` caches the SV bounding rect on `pointerdown`, coalesces pointer updates with `requestAnimationFrame`, updates its own swatch/thumb/readout/inputs imperatively via refs, and broadcasts transient hex values on `colorPreviewBus`. The final color is committed **once** to `useToolStore` (`setPrimaryColor(hex, true)`) on pointer release/blur without flooding `recentColors`.
+   - **Isolated subscriptions**: `PaneColorPickerButton.tsx` reflects live `colorPreviewBus` previews via direct DOM refs; `RecentColorsGrid` and `CustomPaletteGrid` are memoized with `React.memo`; `TextureEditor.tsx`, `SkinViewport.tsx`, and `BrushSettingsPanel.tsx` no longer subscribe to `primaryColor`/`secondaryColor` in React.
+   - **No wasted canvas/WebGL work**: `TextureEditor.tsx` excludes color changes from `drawBaseCanvas()` (eliminating full composite/checkerboard redraws during color selection) and reuses a persistent `scratchImageDataRef` instead of allocating new `ImageData`/`Uint8ClampedArray` buffers on redraw. Both `TextureEditor.tsx` and `SkinViewport.tsx` listen imperatively to `colorPreviewBus` and `useToolStore.subscribe` solely to refresh the active hover cursor overlay when hovering.
+   - **Thumbnail & ColorRow caching**: `LayerPanel.tsx` reuses shared scratch offscreen canvases/`ImageData` for `32×32` layer and mask thumbnails, and `AdjustmentSettingsPanel.tsx` rAF-throttles native `<input type="color">` swatches so dragging adjustment colors stays responsive.
+
+6. **Tests**:
+   - `src/engine/adjustmentLayers.test.ts` — covers monotonic cubic Hermite curves, HSV/vibrance/colorize, Affinity-style perceptual luminance-preserving recolor (dark blue→red shading preservation & full-mask mode), stride-4 RGBA mask sampling, inversion, `maskEnabled` bypass, non-destructive compositing & isolation, `.kssp` mask/`selective`/`maskEnabled` round-tripping, and `colorPreviewBus` semantics.
+
+---
+
+## Universal Layer Mask Support (`src/engine/adjustmentCompositor.ts`, `src/engine/layerCompositor.ts`, `src/stores/skinStore.ts`, `src/components/LayerPanel.tsx`)
+
+1. **Optional Masks on Every Layer Type**:
+   - Ordinary pixel layers, imported skin layers, Base Skin layers, and adjustment layers (`recolor`, `curves`, `hsv`) all support independently editable optional masks stored in `layerMasks` (`Map<string, Uint8ClampedArray>`).
+   - **No mask by default**: Newly created layers—including newly created adjustment layers—start completely mask-free. Masks are created only when the user explicitly selects **Add White Mask**, **Add Black Mask**, or **Add Mask from Selection**.
+   - **Deleting a mask**: Deleting a mask removes only the mask buffer and metadata flags (`maskEnabled`, `maskVisible`, `maskInverted`), restoring the layer's normal unmasked appearance without deleting or altering the layer's pixel buffer. When editing a mask, the Layer Panel's Trash Bin switches to mask-deletion mode (`data-trash-mode="mask"`).
+
+2. **Create Mask from 2D Selection (`createMaskFromSelection`)**:
+   - Available from both the compact **Add Mask** popover in the Layer Panel footer (`data-testid="layer-add-mask-btn"`) and every layer row's **More Actions** menu; disabled when no active selection exists.
+   - Selected areas map to white (`255`) and unselected areas to black (`0`), preserving binary `0/1` irregular shapes and feathered grayscale `0..255` coverage masks at exact `64×64` / `64×32` dimensions.
+   - The active 2D selection and layer pixel buffer stay untouched, and the newly created mask is automatically selected for editing (`activeMaskLayerId`).
+
+3. **Editing Workflow, Compositing & Undo/Redo**:
+   - Masked layers display a separate `32×32` `MaskThumbnail` linked beside the layer/adjustment thumbnail. Clicking the **layer thumbnail** switches back to editing layer pixels (or adjustment settings); clicking the **mask thumbnail** enters mask-editing mode with a clear `Editing Mask` banner (`View`, `Invert`, `Exit`) in the 2D editor and active ring indicators in the Layer Panel.
+   - Existing brush, eraser, bucket fill, gradient, and shape tools route through `getActivePaintTarget()` when editing a mask and modify only mask data.
+   - `compositeLayerStack()` applies optional `layerMasks` (respecting `maskEnabled`, `maskInverted`, and mask value × layer opacity) to both pixel layers (including isolated previews) and adjustment layers while keeping unmasked layers on a zero-overhead fast path. `ExportDialog.tsx` renders through `compositeLayerStack()` so PNG exports include all universal masks.
+   - `HistoryManager` records full `'layer-mask'` discriminated entries for add, delete, reset/clear, and selection-mask replacements so every mask operation supports Undo/Redo alongside sparse mask-paint diffs (`isMask: true`).
+
+4. **Native `.kssp` Persistence**:
+   - `projectFormat.ts` writes `masks/mask_NNN.png` and mask flags (`maskEnabled`, `maskVisible`, `maskInverted`) strictly for layers that actually have a mask in `layerMasks`, keeping mask-free layers clean in `manifest.json`.
+   - Persists optional `activeMaskLayerId` (validated against loaded masked layers) and safely loads older `.kssp` archives lacking `maskFile` without auto-generating empty masks.
+
+5. **Tests**:
+   - `src/engine/universalMasks.test.ts` — covers `createMaskFromSelection` (rectangular, irregular binary, grayscale coverage, `64×32` clipping), universal pixel/Base/isolated mask compositing, unmasked fast path, `.kssp` round-tripping with optional masks and `activeMaskLayerId`, legacy compatibility, and multi-masked compositing performance.
+
+---
+
+## Unified Custom Right-Click Context Menus (`src/engine/contextMenuRegistry.ts`, `src/engine/contextMenuBuilders.ts`, `src/components/StudioContextMenu.tsx`, `src/stores/contextMenuStore.ts`)
+
+1. **Workspace Suppression & Native Text Input Preservation**:
+   - Both `[data-testid="studio-workspace"]` (`src/App.tsx`) and portaled Radix UI overlays (`src/components/ui/popover.tsx`, `dialog.tsx`, `select.tsx`, `context-menu.tsx`) intercept `onContextMenu` using `shouldAllowNativeContextMenu(e.target)`.
+   - Native browser context menus remain intact inside `<textarea>`, `[contenteditable]`, and text-editable `<input>` controls (`text`, `number`, `search`, `email`, `url`, `tel`, `password`) so standard Cut/Copy/Paste and spellcheck work everywhere text is entered, as well as outside the application workspace.
+
+2. **Single-Host Anchored Menu & Unified Styling (`src/components/ui/context-menu.tsx`)**:
+   - `useContextMenuStore` manages at most one open anchored menu (`anchorPoint`, `items`, `sourceKey`), dismisses active hover tooltips via `tooltipController.dismissAll()` on open, and mounts a single non-modal Radix dropdown (`StudioContextMenu`) positioned at a virtual `1×1` anchor via `resolveContextMenuPoint()` (supporting pointer coordinates plus `Shift+F10` / ContextMenu key target-center fallback).
+   - Follows the square-corner dark graphite (`#16191e`) + vivid lime (`#84cc16`/`#bef264`) palette with keyboard Arrow/Enter/Space/Escape navigation, submenu positioning, and Radix `collisionPadding={8}` viewport edge clamping.
+
+3. **Right-Drag Protection & Non-Destructive Surface Scoping**:
+   - **2D Skin Canvas & Selection Bar (`TextureEditor.tsx`, `SelectionBar.tsx`)**: `isRightDragExceeded(..., 4)` defers right-button 2D panning until movement exceeds `4px` so panning suppresses the context menu while clean right-clicks open Cut/Copy/Paste/Clear, Select All (`Ctrl+A` via `selectAllCanvas()`), Select UV Face, Fill Selection (`fillActiveSelectionWithFg()`), Add/Replace Mask from Selection, Deselect, Transform (`Enter`/`Cancel`/`Reset`/Flip/Rotate), Color Sample, Undo/Redo, and 2D View options.
+   - **3D Character Viewport (`SkinViewport.tsx`)**: Tracks right-drag orbit/pan thresholds (`4px`); clean right-clicks open camera presets/reset, 3D grids, lighting, background, model type, UV layer, turntable, animation controls, body part visibility, and optional non-destructive color sampling—never destructive pixel edits.
+   - **Layers, Tools, Swatches, Curves, Presets & Recents**: Dedicated target-aware builders (`buildLayerMaskContextMenu`, `buildLayerRowContextMenu`, `buildLayerEmptyContextMenu`, `buildToolButtonContextMenu`, `buildToolbarContextMenu`, `buildColorSwatchContextMenu`, `buildCurveEditorContextMenu`, `buildBrushPresetContextMenu`, `buildRecentProjectContextMenu`) replace silent right-click deletions on palette swatches and curve points with explicit, safe action menus.
+
+4. **Tests**:
+   - `src/engine/contextMenu.test.ts` — tests `shouldAllowNativeContextMenu`, `isRightDragExceeded`, `resolveContextMenuPoint`, `normalizeContextMenuItems`, `activateContextMenuItem`, and all context menu builders across enabled/disabled, locked, mask-edit, selection, transform, and non-destructive 3D states.

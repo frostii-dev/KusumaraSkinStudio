@@ -28,7 +28,10 @@ import { HelpDialog } from './HelpDialog';
 import { useSkinStore } from '../stores/skinStore';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
+import { openContextMenuFromEvent } from '../stores/contextMenuStore';
 import { cancelSelectionTransform } from '../engine/selectionWorkflow';
+import { buildToolbarContextMenu } from '../engine/contextMenuBuilders';
+import { shouldAllowNativeContextMenu } from '../engine/contextMenuRegistry';
 import type { WorkspaceLayout } from '../types/skin';
 import { cn } from '../lib/utils';
 
@@ -115,9 +118,32 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     showToast('Selection cleared', 'neutral');
   };
 
+  const handleToolbarContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    if (shouldAllowNativeContextMenu(e.target)) return;
+    setFileMenuOpen(false);
+    setUtilMenuOpen(false);
+    openContextMenuFromEvent(e, 'toolbar-top', () =>
+      buildToolbarContextMenu({
+        kind: 'top',
+        canUndo: undoCount > 0,
+        canRedo: redoCount > 0,
+        layout,
+        showLayerPanel,
+        onUndo: () => undo(),
+        onRedo: () => redo(),
+        onSaveProject,
+        onImportSkin: onImportClick,
+        onExportPng: () => setShowExportDialog(true),
+        onSetLayout: setLayout,
+        onToggleLayersPanel: toggleLayerPanel,
+      }),
+    );
+  };
+
   return (
     <header
       data-testid="top-toolbar"
+      onContextMenu={handleToolbarContextMenu}
       className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[#2b303a] bg-[#16191e] px-2.5 lg:px-3"
     >
       <input

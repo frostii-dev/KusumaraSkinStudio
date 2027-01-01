@@ -19,7 +19,9 @@ import {
   type StoredProjectSummary,
 } from '../engine/projectStorage';
 import { triggerKsspDownload } from '../engine/projectFormat';
+import { buildRecentProjectContextMenu } from '../engine/contextMenuBuilders';
 import { useEditorStore } from '../stores/editorStore';
+import { openContextMenuFromEvent } from '../stores/contextMenuStore';
 
 interface RecentProjectsDialogProps {
   open: boolean;
@@ -132,6 +134,16 @@ export const RecentProjectsDialog: React.FC<RecentProjectsDialogProps> = ({
                 <div
                   key={item.id}
                   data-testid={`recent-project-row-${item.id}`}
+                  onContextMenu={(e) => {
+                    openContextMenuFromEvent(e, 'recent-project', () =>
+                      buildRecentProjectContextMenu({
+                        projectName: item.name,
+                        onOpen: () => void handleOpen(item),
+                        onDownload: () => void handleDownload(item),
+                        onDelete: () => void handleDelete(item),
+                      }),
+                    );
+                  }}
                   className="group flex items-center gap-2.5 rounded-none border border-[#262b34] bg-[#14171c] p-2 transition-colors hover:border-[#3b4452] hover:bg-[#1a1f27]"
                 >
                   {/* Thumbnail Preview */}

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { shouldAllowNativeContextMenu } from '@/src/engine/contextMenuRegistry';
 import { cn } from '@/src/lib/utils';
 
 export const Dialog = DialogPrimitive.Root;
@@ -11,9 +12,13 @@ export const DialogClose = DialogPrimitive.Close;
 export const DialogOverlay = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
->(({ className, ...props }, ref) => (
+>(({ className, onContextMenu, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
+    onContextMenu={(e) => {
+      e.preventDefault();
+      onContextMenu?.(e);
+    }}
     className={cn(
       'fixed inset-0 z-50 bg-black/70',
       className,
@@ -26,11 +31,17 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 export const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
+>(({ className, children, onContextMenu, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
+      onContextMenu={(e) => {
+        if (!shouldAllowNativeContextMenu(e.target)) {
+          e.preventDefault();
+        }
+        onContextMenu?.(e);
+      }}
       className={cn(
         'fixed left-1/2 top-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-none border border-[#343b48] bg-[#191c21] p-5 text-[#e8ecf2] shadow-2xl focus:outline-none',
         className,

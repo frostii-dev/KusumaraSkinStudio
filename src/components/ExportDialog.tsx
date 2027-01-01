@@ -13,7 +13,7 @@ import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { Switch } from './ui/switch';
 import { exportCompositeSkinToBlob, triggerBlobDownload } from '../engine/SkinExporter';
 import { compositeLayerStack } from '../engine/layerCompositor';
-import { layerBuffers, useSkinStore } from '../stores/skinStore';
+import { layerBuffers, layerMasks, useSkinStore } from '../stores/skinStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { SkinFormat } from '../types/skin';
 
@@ -45,7 +45,7 @@ export const ExportDialog: React.FC = () => {
     setExporting(true);
     try {
       // Flatten ONLY visible layers with real blend modes & opacity (ignores isolated preview state)
-      const flattened = compositeLayerStack(layers, layerBuffers, format, null);
+      const flattened = compositeLayerStack(layers, layerBuffers, layerMasks, format, null);
       const blob = await exportCompositeSkinToBlob(flattened, format, {
         fileName,
         targetFormat,

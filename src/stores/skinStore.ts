@@ -1,9 +1,14 @@
 import { create } from 'zustand';
 import type {
+  AdjustmentType,
+  CurvesParams,
+  HsvParams,
   LayerBlendMode,
   LayerId,
   LayerSnapshot,
   PixelChange,
+  RecolorParams,
+  SelectionRect,
   SkinFormat,
   SkinLayer,
   SkinModelType,
@@ -25,6 +30,12 @@ import {
   mergeTwoLayers,
 } from '../engine/layerCompositor';
 import {
+  createFullBlackMask,
+  createFullWhiteMask,
+  createMaskFromSelection,
+} from '../engine/adjustmentCompositor';
+import { getDefaultCurvesPoints } from '../engine/curves';
+import {
   createBaseLayerMeta,
   findBaseLayer,
 } from '../engine/baseLayer';
@@ -34,13 +45,16 @@ import {
   type LoadedKsspProject,
   type ProjectEditorSettings,
 } from '../engine/projectFormat';
-import { HistoryManager } from '../engine/HistoryManager';
+import { HistoryManager, type LayerMetaPatch } from '../engine/HistoryManager';
 import { applyHistoryChanges } from '../engine/PaintingEngine';
 
 export const BASE_LAYER_ID = 'layer-base';
 
 /** Mutable off-state RGBA pixel buffers keyed by SkinLayer.id for 60fps painting. */
 export const layerBuffers = new Map<string, Uint8ClampedArray>();
+
+/** Mutable off-state RGBA mask buffers keyed by SkinLayer.id (any layer type). White = reveal, Black/Erased = hide. */
+export const layerMasks = new Map<string, Uint8ClampedArray>();
 
 /** Shared lazy composite cache for 2D canvas rendering and 3D split texture uploads. */
 export const compositeCache = new LayerCompositeCache();
@@ -102,9 +116,11 @@ layerBuffers.set(BASE_LAYER_ID, combineBaseAndOuter(initialBlank.base, initialBl
 
 function snapshotLayer(layer: SkinLayer): LayerSnapshot {
   const buf = layerBuffers.get(layer.id);
+  const maskBuf = layerMasks.get(layer.id);
   return {
     layer: cloneSkinLayerMeta(layer),
     buffer: buf ? cloneBuffer(buf) : new Uint8ClampedArray(0),
+    ...(maskBuf ? { maskBuffer: cloneBuffer(maskBuf) } : {}),
   };
 }
 
@@ -118,6 +134,67 @@ function getNextDefaultLayerName(layers: SkinLayer[]): string {
   }
   return `Layer ${max + 1}`;
 }
+
+export function createDefaultRecolorParams(): RecolorParams {
+  return {
+    sourceColor: '#3b82f6',
+    targetColor: '#ef4444',
+    hueShift: 0,
+    saturation: 0,
+    lightness: 0,
+    tolerance: 35,
+    preserveLuminance: true,
+    strength: 1,
+    selective: true,
+  };
+}
+
+export function createDefaultCurvesParams(): CurvesParams {
+  return {
+    channel: 'rgb',
+    pointsRgb: getDefaultCurvesPoints(),
+    pointsR: getDefaultCurvesPoints(),
+    pointsG: getDefaultCurvesPoints(),
+    pointsB: getDefaultCurvesPoints(),
+  };
+}
+
+export function createDefaultHsvParams(): HsvParams {
+  return {
+    hue: 0,
+    saturation: 0,
+    vibrance: 0,
+    lightness: 0,
+    colorize: false,
+    colorizeColor: '#84cc16',
+    strength: 1,
+  };
+}
+
+function getAdjustmentLabel(type: AdjustmentType): string {
+  switch (type) {
+    case 'recolor':
+      return 'Recolor';
+    case 'curves':
+      return 'RGB Curves';
+    case 'hsv':
+      return 'Hue & Saturation';
+  }
+}
+
+export type AdjustmentUpdatePatch = Partial<
+  Pick<
+    SkinLayer,
+    | 'name'
+    | 'adjustmentType'
+    | 'recolor'
+    | 'curves'
+    | 'hsv'
+    | 'maskEnabled'
+    | 'maskVisible'
+    | 'maskInverted'
+  >
+>;
 
 export interface LayerActionResult {
   ok: boolean;
@@ -137,6 +214,8 @@ interface SkinStoreState {
   activeUvRegion: LayerId;
   /** When non-null, ONLY this layer is rendered in both 2D & 3D. */
   isolatedLayerId: string | null;
+  /** When non-null, brush/paint tools edit this layer's grayscale RGBA mask. */
+  activeMaskLayerId: string | null;
   /** Monotonic counter bumped whenever any layer pixels/properties/order/isolation change. */
   textureVersion: number;
   undoCount: number;
@@ -155,6 +234,26 @@ interface SkinStoreState {
   exitIsolation: () => void;
 
   createLayer: (name?: string) => string;
+  createAdjustmentLayer: (adjustmentType: AdjustmentType, name?: string) => string;
+  updateAdjustmentParams: (
+    layerId: string,
+    updates: AdjustmentUpdatePatch,
+    coalesced?: boolean,
+  ) => void;
+  addLayerMask: (
+    layerId: string,
+    mode: 'white' | 'black' | 'selection',
+    selection?: SelectionRect | null,
+  ) => LayerActionResult;
+  deleteLayerMask: (layerId: string) => LayerActionResult;
+  toggleMaskEditing: (layerId: string) => void;
+  exitMaskEditing: (layerId?: string) => void;
+  toggleMaskEnabled: (layerId: string) => void;
+  toggleMaskInvert: (layerId: string) => void;
+  toggleMaskVisible: (layerId: string) => void;
+  resetLayerMask: (layerId: string, fill: 'white' | 'black') => LayerActionResult;
+  resetAdjustmentMask: (layerId: string, fill: 'white' | 'black') => LayerActionResult;
+
   createBaseLayer: (mode?: 'transparent' | 'mannequin', name?: string) => LayerActionResult;
   duplicateLayer: (layerId: string) => LayerActionResult;
   deleteLayer: (layerId: string) => LayerActionResult;
@@ -196,14 +295,20 @@ interface SkinStoreState {
   ) => void;
 
   bumpTexture: () => void;
-  previewLayerBuffer: (layerId: string, buffer: Uint8ClampedArray) => void;
+  previewLayerBuffer: (layerId: string, buffer: Uint8ClampedArray, isMask?: boolean) => void;
   commitLayerBufferDiff: (
     label: string,
     layerId: string,
     originalBuffer: Uint8ClampedArray,
     nextBuffer: Uint8ClampedArray,
+    isMask?: boolean,
   ) => boolean;
-  commitHistory: (label: string, layerId: string, changes: PixelChange[]) => void;
+  commitHistory: (
+    label: string,
+    layerId: string,
+    changes: PixelChange[],
+    isMask?: boolean,
+  ) => void;
   undo: () => string | null;
   redo: () => string | null;
 
@@ -228,6 +333,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
   selectedLayerId: BASE_LAYER_ID,
   activeUvRegion: 'base',
   isolatedLayerId: null,
+  activeMaskLayerId: null,
   textureVersion: 0,
   undoCount: 0,
   redoCount: 0,
@@ -254,6 +360,15 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       } else {
         layerBuffers.set(layer.id, createEmptyLayerBuffer(format));
       }
+      const existingMask = layerMasks.get(layer.id);
+      if (existingMask) {
+        const resizedMask = resizeLayerBuffer(existingMask, state.format, format);
+        // Newly revealed rows when upgrading 64x32 -> 64x64 default to white (revealed)
+        if (state.format === '64x32' && format === '64x64') {
+          resizedMask.fill(255, existingMask.length);
+        }
+        layerMasks.set(layer.id, resizedMask);
+      }
     }
     historyManager.clear();
     compositeCache.reset();
@@ -272,6 +387,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     if (!state.layers.some((l) => l.id === layerId)) return;
     set((s) => ({
       selectedLayerId: layerId,
+      activeMaskLayerId: s.activeMaskLayerId === layerId ? s.activeMaskLayerId : null,
       // If currently isolating another layer, switch isolation focus to keep UX coherent
       isolatedLayerId: s.isolatedLayerId ? layerId : null,
       textureVersion: s.isolatedLayerId ? s.textureVersion + 1 : s.textureVersion,
@@ -330,6 +446,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       layers: nextLayers,
       selectedLayerId: newId,
+      activeMaskLayerId: null,
       isolatedLayerId: s.isolatedLayerId ? newId : null,
       textureVersion: s.textureVersion + 1,
       undoCount: counts.undoCount,
@@ -339,6 +456,416 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     }));
     return newId;
   },
+
+  createAdjustmentLayer: (adjustmentType, name) => {
+    const state = get();
+    const newId = createLayerId();
+    const layerName = name?.trim() || getAdjustmentLabel(adjustmentType);
+    const newLayer: SkinLayer = {
+      id: newId,
+      name: layerName,
+      visible: true,
+      opacity: 1,
+      blendMode: 'normal',
+      locked: false,
+      type: 'adjustment',
+      adjustmentType,
+      recolor: createDefaultRecolorParams(),
+      curves: createDefaultCurvesParams(),
+      hsv: createDefaultHsvParams(),
+    };
+    const emptyBuf = createEmptyLayerBuffer(state.format);
+    layerBuffers.set(newId, emptyBuf);
+
+    const selectedIdx = state.layers.findIndex((l) => l.id === state.selectedLayerId);
+    const insertIdx = selectedIdx >= 0 ? selectedIdx + 1 : state.layers.length;
+    const nextLayers = [...state.layers];
+    nextLayers.splice(insertIdx, 0, newLayer);
+
+    historyManager.pushEntry({
+      kind: 'layer-add',
+      label: `New Adjustment (${layerName})`,
+      index: insertIdx,
+      snapshot: {
+        layer: cloneSkinLayerMeta(newLayer),
+        buffer: cloneBuffer(emptyBuf),
+      },
+      prevSelectedLayerId: state.selectedLayerId,
+      nextSelectedLayerId: newId,
+    });
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: nextLayers,
+      selectedLayerId: newId,
+      activeMaskLayerId: null,
+      isolatedLayerId: s.isolatedLayerId ? newId : null,
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+    return newId;
+  },
+
+  updateAdjustmentParams: (layerId, updates, coalesced = false) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target || target.type !== 'adjustment') return;
+
+    const before: LayerMetaPatch = {};
+    const after: LayerMetaPatch = {};
+    const nextLayer: SkinLayer = { ...target };
+
+    if (updates.name !== undefined && updates.name !== target.name) {
+      before.name = target.name;
+      after.name = updates.name;
+      nextLayer.name = updates.name;
+    }
+    if (
+      updates.adjustmentType !== undefined &&
+      updates.adjustmentType !== target.adjustmentType
+    ) {
+      before.adjustmentType = target.adjustmentType;
+      after.adjustmentType = updates.adjustmentType;
+      nextLayer.adjustmentType = updates.adjustmentType;
+      if (!nextLayer.recolor) nextLayer.recolor = createDefaultRecolorParams();
+      if (!nextLayer.curves) nextLayer.curves = createDefaultCurvesParams();
+      if (!nextLayer.hsv) nextLayer.hsv = createDefaultHsvParams();
+    }
+    if (updates.recolor !== undefined) {
+      before.recolor = target.recolor ? { ...target.recolor } : undefined;
+      after.recolor = { ...updates.recolor };
+      nextLayer.recolor = { ...updates.recolor };
+    }
+    if (updates.curves !== undefined) {
+      const cloneCurves = (c: CurvesParams): CurvesParams => ({
+        channel: c.channel,
+        pointsRgb: c.pointsRgb.map((p) => ({ ...p })),
+        pointsR: c.pointsR.map((p) => ({ ...p })),
+        pointsG: c.pointsG.map((p) => ({ ...p })),
+        pointsB: c.pointsB.map((p) => ({ ...p })),
+      });
+      before.curves = target.curves ? cloneCurves(target.curves) : undefined;
+      after.curves = cloneCurves(updates.curves);
+      nextLayer.curves = cloneCurves(updates.curves);
+    }
+    if (updates.hsv !== undefined) {
+      before.hsv = target.hsv ? { ...target.hsv } : undefined;
+      after.hsv = { ...updates.hsv };
+      nextLayer.hsv = { ...updates.hsv };
+    }
+    if (updates.maskEnabled !== undefined) {
+      const prevEnabled = target.maskEnabled !== false;
+      if (updates.maskEnabled !== prevEnabled) {
+        before.maskEnabled = prevEnabled;
+        after.maskEnabled = updates.maskEnabled;
+        nextLayer.maskEnabled = updates.maskEnabled;
+      }
+    }
+    if (
+      updates.maskInverted !== undefined &&
+      updates.maskInverted !== target.maskInverted
+    ) {
+      before.maskInverted = Boolean(target.maskInverted);
+      after.maskInverted = updates.maskInverted;
+      nextLayer.maskInverted = updates.maskInverted;
+    }
+    if (
+      updates.maskVisible !== undefined &&
+      updates.maskVisible !== target.maskVisible
+    ) {
+      before.maskVisible = Boolean(target.maskVisible);
+      after.maskVisible = updates.maskVisible;
+      nextLayer.maskVisible = updates.maskVisible;
+    }
+
+    const keys = Object.keys(after);
+    if (keys.length === 0) return;
+
+    const label = `Adjust ${target.name}`;
+    if (coalesced) {
+      historyManager.pushMetaCoalesced(label, layerId, before, after);
+    } else {
+      historyManager.pushEntry({
+        kind: 'layer-meta',
+        label,
+        layerId,
+        before,
+        after,
+      });
+    }
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: s.layers.map((l) => (l.id === layerId ? nextLayer : l)),
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+  },
+
+  addLayerMask: (layerId, mode, selection) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target) {
+      return { ok: false, reason: 'Layer not found.' };
+    }
+    if (mode === 'selection' && (!selection || selection.w <= 0 || selection.h <= 0)) {
+      return { ok: false, reason: 'Create a 2D selection first to derive a mask.' };
+    }
+
+    const prevMask = layerMasks.get(layerId);
+    const nextMask =
+      mode === 'white'
+        ? createFullWhiteMask(state.format)
+        : mode === 'black'
+          ? createFullBlackMask(state.format)
+          : createMaskFromSelection(selection, state.format);
+
+    const beforeMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>> = {
+      maskEnabled: target.maskEnabled,
+      maskVisible: target.maskVisible,
+      maskInverted: target.maskInverted,
+    };
+    const afterMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>> = {
+      maskEnabled: true,
+      maskVisible: false,
+      maskInverted: false,
+    };
+
+    layerMasks.set(layerId, nextMask);
+
+    const label =
+      mode === 'selection'
+        ? `${prevMask ? 'Replace' : 'Add'} Mask from Selection (${target.name})`
+        : mode === 'black'
+          ? `${prevMask ? 'Replace' : 'Add'} Black Mask (${target.name})`
+          : `${prevMask ? 'Replace' : 'Add'} White Mask (${target.name})`;
+
+    historyManager.pushEntry({
+      kind: 'layer-mask',
+      label,
+      layerId,
+      beforeMask: prevMask ? cloneBuffer(prevMask) : undefined,
+      afterMask: cloneBuffer(nextMask),
+      beforeMeta,
+      afterMeta,
+      beforeActiveMaskLayerId: state.activeMaskLayerId,
+      afterActiveMaskLayerId: layerId,
+    });
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: s.layers.map((l) => (l.id === layerId ? { ...l, ...afterMeta } : l)),
+      selectedLayerId: layerId,
+      activeMaskLayerId: layerId,
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+    return { ok: true };
+  },
+
+  deleteLayerMask: (layerId) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target) {
+      return { ok: false, reason: 'Layer not found.' };
+    }
+    const prevMask = layerMasks.get(layerId);
+    if (!prevMask) {
+      return { ok: false, reason: 'This layer has no mask to delete.' };
+    }
+
+    const beforeMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>> = {
+      maskEnabled: target.maskEnabled,
+      maskVisible: target.maskVisible,
+      maskInverted: target.maskInverted,
+    };
+    const afterMeta: Partial<Pick<SkinLayer, 'maskEnabled' | 'maskVisible' | 'maskInverted'>> = {
+      maskEnabled: undefined,
+      maskVisible: undefined,
+      maskInverted: undefined,
+    };
+
+    layerMasks.delete(layerId);
+    const nextActiveMask = state.activeMaskLayerId === layerId ? null : state.activeMaskLayerId;
+
+    historyManager.pushEntry({
+      kind: 'layer-mask',
+      label: `Delete Mask (${target.name})`,
+      layerId,
+      beforeMask: cloneBuffer(prevMask),
+      afterMask: undefined,
+      beforeMeta,
+      afterMeta,
+      beforeActiveMaskLayerId: state.activeMaskLayerId,
+      afterActiveMaskLayerId: nextActiveMask,
+    });
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: s.layers.map((l) => {
+        if (l.id !== layerId) return l;
+        const copy = { ...l };
+        delete copy.maskEnabled;
+        delete copy.maskVisible;
+        delete copy.maskInverted;
+        return copy;
+      }),
+      activeMaskLayerId: nextActiveMask,
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+    return { ok: true };
+  },
+
+  toggleMaskEditing: (layerId) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target || !layerMasks.has(layerId)) return;
+    const isCurrentlyEditing = state.activeMaskLayerId === layerId;
+    set((s) => ({
+      selectedLayerId: layerId,
+      activeMaskLayerId: isCurrentlyEditing ? null : layerId,
+      textureVersion: s.textureVersion + 1,
+    }));
+  },
+
+  exitMaskEditing: (layerId) => {
+    const state = get();
+    const targetId = layerId ?? state.selectedLayerId;
+    const nextSelected = state.layers.some((l) => l.id === targetId)
+      ? targetId
+      : state.selectedLayerId;
+    if (state.selectedLayerId === nextSelected && state.activeMaskLayerId === null) {
+      return;
+    }
+    set((s) => ({
+      selectedLayerId: nextSelected,
+      activeMaskLayerId: null,
+      isolatedLayerId: s.isolatedLayerId ? nextSelected : null,
+      textureVersion: s.isolatedLayerId ? s.textureVersion + 1 : s.textureVersion,
+    }));
+  },
+
+  toggleMaskEnabled: (layerId) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target || !layerMasks.has(layerId)) return;
+    const prevEnabled = target.maskEnabled !== false;
+    const nextEnabled = !prevEnabled;
+
+    historyManager.pushEntry({
+      kind: 'layer-meta',
+      label: `${nextEnabled ? 'Enable' : 'Disable'} Mask (${target.name})`,
+      layerId,
+      before: { maskEnabled: prevEnabled },
+      after: { maskEnabled: nextEnabled },
+    });
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: s.layers.map((l) =>
+        l.id === layerId ? { ...l, maskEnabled: nextEnabled } : l,
+      ),
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+  },
+
+  toggleMaskInvert: (layerId) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target || !layerMasks.has(layerId)) return;
+    const nextInverted = !target.maskInverted;
+
+    historyManager.pushEntry({
+      kind: 'layer-meta',
+      label: `${nextInverted ? 'Invert' : 'Uninvert'} Mask (${target.name})`,
+      layerId,
+      before: { maskInverted: Boolean(target.maskInverted) },
+      after: { maskInverted: nextInverted },
+    });
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: s.layers.map((l) =>
+        l.id === layerId ? { ...l, maskInverted: nextInverted } : l,
+      ),
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+  },
+
+  toggleMaskVisible: (layerId) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target || !layerMasks.has(layerId)) return;
+    const nextVisible = !target.maskVisible;
+    set((s) => ({
+      layers: s.layers.map((l) =>
+        l.id === layerId ? { ...l, maskVisible: nextVisible } : l,
+      ),
+      textureVersion: s.textureVersion + 1,
+    }));
+  },
+
+  resetLayerMask: (layerId, fill) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target) {
+      return { ok: false, reason: 'Layer not found.' };
+    }
+    if (target.locked) {
+      return { ok: false, reason: `Layer "${target.name}" is locked.` };
+    }
+    const existing = layerMasks.get(layerId);
+    if (!existing) {
+      return { ok: false, reason: 'This layer does not have a mask.' };
+    }
+    const nextBuf =
+      fill === 'white'
+        ? createFullWhiteMask(state.format)
+        : createFullBlackMask(state.format);
+    const changes = computeLayerPixelDiff(existing, nextBuf);
+    layerMasks.set(layerId, nextBuf);
+    if (changes.length > 0) {
+      historyManager.pushEntry({
+        kind: 'pixels',
+        label: fill === 'white' ? `Clear Mask (${target.name})` : `Hide Mask (${target.name})`,
+        layerId,
+        changes,
+        isMask: true,
+      });
+    }
+    const counts = historyManager.getCounts();
+    set((s) => ({
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+    return { ok: true };
+  },
+
+  resetAdjustmentMask: (layerId, fill) => get().resetLayerMask(layerId, fill),
 
   createBaseLayer: (mode = 'transparent', name = 'Base Skin') => {
     const state = get();
@@ -396,6 +923,12 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const newBuf = cloneBuffer(srcBuf);
     layerBuffers.set(newId, newBuf);
 
+    const srcMask = layerMasks.get(layerId);
+    const newMask = srcMask ? cloneBuffer(srcMask) : undefined;
+    if (newMask) {
+      layerMasks.set(newId, newMask);
+    }
+
     const insertIdx = idx + 1;
     const nextLayers = [...state.layers];
     nextLayers.splice(insertIdx, 0, newLayer);
@@ -404,7 +937,11 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       kind: 'layer-add',
       label: `Duplicate ${srcLayer.name}`,
       index: insertIdx,
-      snapshot: { layer: cloneSkinLayerMeta(newLayer), buffer: cloneBuffer(newBuf) },
+      snapshot: {
+        layer: cloneSkinLayerMeta(newLayer),
+        buffer: cloneBuffer(newBuf),
+        ...(newMask ? { maskBuffer: cloneBuffer(newMask) } : {}),
+      },
       prevSelectedLayerId: state.selectedLayerId,
       nextSelectedLayerId: newId,
     });
@@ -413,6 +950,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       layers: nextLayers,
       selectedLayerId: newId,
+      activeMaskLayerId: null,
       isolatedLayerId: s.isolatedLayerId ? newId : null,
       textureVersion: s.textureVersion + 1,
       undoCount: counts.undoCount,
@@ -436,6 +974,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const snap = snapshotLayer(target);
     const nextLayers = state.layers.filter((l) => l.id !== layerId);
     layerBuffers.delete(layerId);
+    layerMasks.delete(layerId);
 
     const nextSelectedId =
       state.selectedLayerId === layerId
@@ -455,6 +994,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       layers: nextLayers,
       selectedLayerId: nextSelectedId,
+      activeMaskLayerId: s.activeMaskLayerId === layerId ? null : s.activeMaskLayerId,
       isolatedLayerId: s.isolatedLayerId === layerId ? null : s.isolatedLayerId,
       textureVersion: s.textureVersion + 1,
       undoCount: counts.undoCount,
@@ -633,6 +1173,14 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     if (target.locked) {
       return { ok: false, reason: `Layer "${target.name}" is locked.` };
     }
+    if (state.activeMaskLayerId === target.id && layerMasks.has(target.id)) {
+      return state.resetLayerMask(target.id, target.type === 'adjustment' ? 'black' : 'white');
+    }
+    if (target.type === 'adjustment') {
+      return layerMasks.has(target.id)
+        ? state.resetLayerMask(target.id, 'black')
+        : { ok: false, reason: 'Add a mask before clearing an adjustment layer.' };
+    }
     const buf = layerBuffers.get(target.id);
     if (!buf) return { ok: false, reason: 'Layer buffer missing.' };
 
@@ -683,7 +1231,14 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const topBuf = layerBuffers.get(topLayer.id) ?? createEmptyLayerBuffer(state.format);
     const bottomBuf = layerBuffers.get(bottomLayer.id) ?? createEmptyLayerBuffer(state.format);
 
-    const mergedBuf = mergeTwoLayers(bottomLayer, bottomBuf, topLayer, topBuf, state.format);
+    const mergedBuf = mergeTwoLayers(
+      bottomLayer,
+      bottomBuf,
+      topLayer,
+      topBuf,
+      state.format,
+      layerMasks,
+    );
     const mergedLayer: SkinLayer = {
       ...cloneSkinLayerMeta(bottomLayer),
       visible: true,
@@ -695,6 +1250,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     nextLayers.splice(idx - 1, 2, mergedLayer);
 
     layerBuffers.delete(topLayer.id);
+    layerMasks.delete(topLayer.id);
     layerBuffers.set(mergedLayer.id, mergedBuf);
 
     const afterLayers = nextLayers.map(snapshotLayer);
@@ -713,6 +1269,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       layers: nextLayers,
       selectedLayerId: mergedLayer.id,
+      activeMaskLayerId: null,
       isolatedLayerId: null,
       textureVersion: s.textureVersion + 1,
       undoCount: counts.undoCount,
@@ -734,7 +1291,13 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const beforeSelected = state.selectedLayerId;
     const beforeIsolated = state.isolatedLayerId;
 
-    const mergedBuf = compositeLayerStack(visibleLayers, layerBuffers, state.format, null);
+    const mergedBuf = compositeLayerStack(
+      visibleLayers,
+      layerBuffers,
+      layerMasks,
+      state.format,
+      null,
+    );
     const hasBaseVisible = visibleLayers.some((l) => l.isBase);
     const topVisible = visibleLayers[visibleLayers.length - 1];
     const targetId = hasBaseVisible
@@ -768,6 +1331,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
 
     for (const vl of visibleLayers) {
       if (vl.id !== targetId) layerBuffers.delete(vl.id);
+      layerMasks.delete(vl.id);
     }
     layerBuffers.set(targetId, mergedBuf);
 
@@ -787,6 +1351,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       layers: nextLayers,
       selectedLayerId: targetId,
+      activeMaskLayerId: null,
       isolatedLayerId: null,
       textureVersion: s.textureVersion + 1,
       undoCount: counts.undoCount,
@@ -813,10 +1378,17 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const beforeSelected = state.selectedLayerId;
     const beforeIsolated = state.isolatedLayerId;
 
-    const flattenedBuf = compositeLayerStack(state.layers, layerBuffers, state.format, null);
+    const flattenedBuf = compositeLayerStack(
+      state.layers,
+      layerBuffers,
+      layerMasks,
+      state.format,
+      null,
+    );
     const baseLayer = makeBaseLayer('Base Skin');
 
     layerBuffers.clear();
+    layerMasks.clear();
     layerBuffers.set(BASE_LAYER_ID, flattenedBuf);
     const nextLayers = [baseLayer];
 
@@ -836,6 +1408,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       layers: nextLayers,
       selectedLayerId: BASE_LAYER_ID,
+      activeMaskLayerId: null,
       isolatedLayerId: null,
       textureVersion: s.textureVersion + 1,
       undoCount: counts.undoCount,
@@ -1020,6 +1593,9 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     if (target.locked) {
       return { ok: false, reason: `Layer "${target.name}" is locked. Unlock it first.` };
     }
+    if (target.type === 'adjustment') {
+      return { ok: false, reason: 'Cannot replace pixels directly on an adjustment layer.' };
+    }
 
     const targetFormat: SkinFormat =
       state.format === '64x32' && sourceFormat === '64x64' ? '64x64' : state.format;
@@ -1082,6 +1658,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
 
   replaceProjectWithSkin: (name, format, model, rawPixels) => {
     layerBuffers.clear();
+    layerMasks.clear();
     layerBuffers.set(BASE_LAYER_ID, cloneBuffer(rawPixels));
     historyManager.clear();
     compositeCache.reset();
@@ -1095,6 +1672,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       selectedLayerId: BASE_LAYER_ID,
       activeUvRegion: 'base',
       isolatedLayerId: null,
+      activeMaskLayerId: null,
       textureVersion: s.textureVersion + 1,
       undoCount: 0,
       redoCount: 0,
@@ -1108,26 +1686,28 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       textureVersion: s.textureVersion + 1,
     })),
 
-  previewLayerBuffer: (layerId, buffer) => {
-    if (!layerBuffers.has(layerId)) return;
-    layerBuffers.set(layerId, buffer);
+  previewLayerBuffer: (layerId, buffer, isMask = false) => {
+    const map = isMask ? layerMasks : layerBuffers;
+    if (!map.has(layerId)) return;
+    map.set(layerId, buffer);
     set((s) => ({
       textureVersion: s.textureVersion + 1,
     }));
   },
 
-  commitLayerBufferDiff: (label, layerId, originalBuffer, nextBuffer) => {
+  commitLayerBufferDiff: (label, layerId, originalBuffer, nextBuffer, isMask = false) => {
     const state = get();
     const target = state.layers.find((l) => l.id === layerId);
     if (!target) return false;
+    const map = isMask ? layerMasks : layerBuffers;
     const changes = computeLayerPixelDiff(originalBuffer, nextBuffer);
     if (changes.length === 0) {
-      layerBuffers.set(layerId, cloneBuffer(originalBuffer));
+      map.set(layerId, cloneBuffer(originalBuffer));
       set((s) => ({ textureVersion: s.textureVersion + 1 }));
       return false;
     }
-    layerBuffers.set(layerId, cloneBuffer(nextBuffer));
-    const isBase = Boolean(target.isBase);
+    map.set(layerId, cloneBuffer(nextBuffer));
+    const isBase = !isMask && Boolean(target.isBase);
     const prevModified = Boolean(target.isModified);
     historyManager.pushEntry({
       kind: 'pixels',
@@ -1135,6 +1715,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       layerId,
       changes,
       ...(isBase ? { prevIsModified: prevModified, nextIsModified: true } : {}),
+      ...(isMask ? { isMask: true } : {}),
     });
     const counts = historyManager.getCounts();
     set((s) => ({
@@ -1151,9 +1732,9 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     return true;
   },
 
-  commitHistory: (label, layerId, changes) => {
+  commitHistory: (label, layerId, changes, isMask = false) => {
     const target = get().layers.find((l) => l.id === layerId);
-    const isBase = Boolean(target?.isBase);
+    const isBase = !isMask && Boolean(target?.isBase);
     const prevModified = Boolean(target?.isModified);
     const added = isBase
       ? historyManager.pushEntry({
@@ -1164,7 +1745,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
           prevIsModified: prevModified,
           nextIsModified: true,
         })
-      : historyManager.push(label, layerId, changes);
+      : historyManager.push(label, layerId, changes, isMask);
     if (!added) return;
     const counts = historyManager.getCounts();
     set((s) => ({
@@ -1187,7 +1768,9 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
 
     switch (entry.kind) {
       case 'pixels': {
-        const buf = layerBuffers.get(entry.layerId);
+        const buf = entry.isMask
+          ? layerMasks.get(entry.layerId)
+          : layerBuffers.get(entry.layerId);
         if (buf) applyHistoryChanges(buf, entry.changes, 'undo');
         set((s) => ({
           layers:
@@ -1206,12 +1789,15 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       }
       case 'layer-add': {
         layerBuffers.delete(entry.snapshot.layer.id);
+        layerMasks.delete(entry.snapshot.layer.id);
         const nextLayers = state.layers.filter((l) => l.id !== entry.snapshot.layer.id);
         set((s) => ({
           layers: nextLayers,
           selectedLayerId: nextLayers.some((l) => l.id === entry.prevSelectedLayerId)
             ? entry.prevSelectedLayerId
             : (nextLayers[nextLayers.length - 1]?.id ?? BASE_LAYER_ID),
+          activeMaskLayerId:
+            s.activeMaskLayerId === entry.snapshot.layer.id ? null : s.activeMaskLayerId,
           isolatedLayerId:
             s.isolatedLayerId === entry.snapshot.layer.id ? null : s.isolatedLayerId,
           textureVersion: s.textureVersion + 1,
@@ -1224,6 +1810,9 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       }
       case 'layer-delete': {
         layerBuffers.set(entry.snapshot.layer.id, cloneBuffer(entry.snapshot.buffer));
+        if (entry.snapshot.maskBuffer) {
+          layerMasks.set(entry.snapshot.layer.id, cloneBuffer(entry.snapshot.maskBuffer));
+        }
         const nextLayers = [...state.layers];
         const insertIdx = Math.max(0, Math.min(entry.index, nextLayers.length));
         nextLayers.splice(insertIdx, 0, cloneSkinLayerMeta(entry.snapshot.layer));
@@ -1285,14 +1874,49 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       }
       case 'layer-stack': {
         layerBuffers.clear();
+        layerMasks.clear();
         const restoredLayers = entry.beforeLayers.map((snap) => {
           layerBuffers.set(snap.layer.id, cloneBuffer(snap.buffer));
+          if (snap.maskBuffer) {
+            layerMasks.set(snap.layer.id, cloneBuffer(snap.maskBuffer));
+          }
           return cloneSkinLayerMeta(snap.layer);
         });
         set((s) => ({
           layers: restoredLayers,
           selectedLayerId: entry.beforeSelectedLayerId,
+          activeMaskLayerId: null,
           isolatedLayerId: entry.beforeIsolatedLayerId ?? null,
+          textureVersion: s.textureVersion + 1,
+          undoCount: counts.undoCount,
+          redoCount: counts.redoCount,
+          lastHistoryLabel: counts.lastLabel,
+          hasUnsavedChanges: true,
+        }));
+        break;
+      }
+      case 'layer-mask': {
+        if (entry.beforeMask) {
+          layerMasks.set(entry.layerId, cloneBuffer(entry.beforeMask));
+        } else {
+          layerMasks.delete(entry.layerId);
+        }
+        set((s) => ({
+          layers: s.layers.map((l) => {
+            if (l.id !== entry.layerId) return l;
+            const copy = { ...l };
+            if (entry.beforeMeta.maskEnabled === undefined) delete copy.maskEnabled;
+            else copy.maskEnabled = entry.beforeMeta.maskEnabled;
+            if (entry.beforeMeta.maskVisible === undefined) delete copy.maskVisible;
+            else copy.maskVisible = entry.beforeMeta.maskVisible;
+            if (entry.beforeMeta.maskInverted === undefined) delete copy.maskInverted;
+            else copy.maskInverted = entry.beforeMeta.maskInverted;
+            return copy;
+          }),
+          activeMaskLayerId:
+            entry.beforeActiveMaskLayerId && layerMasks.has(entry.beforeActiveMaskLayerId)
+              ? entry.beforeActiveMaskLayerId
+              : null,
           textureVersion: s.textureVersion + 1,
           undoCount: counts.undoCount,
           redoCount: counts.redoCount,
@@ -1314,7 +1938,9 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
 
     switch (entry.kind) {
       case 'pixels': {
-        const buf = layerBuffers.get(entry.layerId);
+        const buf = entry.isMask
+          ? layerMasks.get(entry.layerId)
+          : layerBuffers.get(entry.layerId);
         if (buf) applyHistoryChanges(buf, entry.changes, 'redo');
         set((s) => ({
           layers:
@@ -1333,6 +1959,9 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       }
       case 'layer-add': {
         layerBuffers.set(entry.snapshot.layer.id, cloneBuffer(entry.snapshot.buffer));
+        if (entry.snapshot.maskBuffer) {
+          layerMasks.set(entry.snapshot.layer.id, cloneBuffer(entry.snapshot.maskBuffer));
+        }
         const nextLayers = [...state.layers];
         const insertIdx = Math.max(0, Math.min(entry.index, nextLayers.length));
         nextLayers.splice(insertIdx, 0, cloneSkinLayerMeta(entry.snapshot.layer));
@@ -1349,10 +1978,13 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       }
       case 'layer-delete': {
         layerBuffers.delete(entry.snapshot.layer.id);
+        layerMasks.delete(entry.snapshot.layer.id);
         const nextLayers = state.layers.filter((l) => l.id !== entry.snapshot.layer.id);
         set((s) => ({
           layers: nextLayers,
           selectedLayerId: entry.nextSelectedLayerId,
+          activeMaskLayerId:
+            s.activeMaskLayerId === entry.snapshot.layer.id ? null : s.activeMaskLayerId,
           isolatedLayerId:
             s.isolatedLayerId === entry.snapshot.layer.id ? null : s.isolatedLayerId,
           textureVersion: s.textureVersion + 1,
@@ -1410,14 +2042,49 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       }
       case 'layer-stack': {
         layerBuffers.clear();
+        layerMasks.clear();
         const nextLayers = entry.afterLayers.map((snap) => {
           layerBuffers.set(snap.layer.id, cloneBuffer(snap.buffer));
+          if (snap.maskBuffer) {
+            layerMasks.set(snap.layer.id, cloneBuffer(snap.maskBuffer));
+          }
           return cloneSkinLayerMeta(snap.layer);
         });
         set((s) => ({
           layers: nextLayers,
           selectedLayerId: entry.afterSelectedLayerId,
+          activeMaskLayerId: null,
           isolatedLayerId: entry.afterIsolatedLayerId ?? null,
+          textureVersion: s.textureVersion + 1,
+          undoCount: counts.undoCount,
+          redoCount: counts.redoCount,
+          lastHistoryLabel: counts.lastLabel,
+          hasUnsavedChanges: true,
+        }));
+        break;
+      }
+      case 'layer-mask': {
+        if (entry.afterMask) {
+          layerMasks.set(entry.layerId, cloneBuffer(entry.afterMask));
+        } else {
+          layerMasks.delete(entry.layerId);
+        }
+        set((s) => ({
+          layers: s.layers.map((l) => {
+            if (l.id !== entry.layerId) return l;
+            const copy = { ...l };
+            if (entry.afterMeta.maskEnabled === undefined) delete copy.maskEnabled;
+            else copy.maskEnabled = entry.afterMeta.maskEnabled;
+            if (entry.afterMeta.maskVisible === undefined) delete copy.maskVisible;
+            else copy.maskVisible = entry.afterMeta.maskVisible;
+            if (entry.afterMeta.maskInverted === undefined) delete copy.maskInverted;
+            else copy.maskInverted = entry.afterMeta.maskInverted;
+            return copy;
+          }),
+          activeMaskLayerId:
+            entry.afterActiveMaskLayerId && layerMasks.has(entry.afterActiveMaskLayerId)
+              ? entry.afterActiveMaskLayerId
+              : null,
           textureVersion: s.textureVersion + 1,
           undoCount: counts.undoCount,
           redoCount: counts.redoCount,
@@ -1434,6 +2101,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
   createNewSkin: (name, model, format, mode) => {
     const bufs = createBlankSkinBuffers(model, format, mode);
     layerBuffers.clear();
+    layerMasks.clear();
     layerBuffers.set(BASE_LAYER_ID, combineBaseAndOuter(bufs.base, bufs.outer));
     historyManager.clear();
     compositeCache.reset();
@@ -1447,6 +2115,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       selectedLayerId: BASE_LAYER_ID,
       activeUvRegion: 'base',
       isolatedLayerId: null,
+      activeMaskLayerId: null,
       textureVersion: s.textureVersion + 1,
       undoCount: 0,
       redoCount: 0,
@@ -1462,9 +2131,11 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       model: state.model,
       skinFormat: state.format,
       selectedLayerId: state.selectedLayerId,
+      activeMaskLayerId: state.activeMaskLayerId,
       activeUvRegion: state.activeUvRegion,
       layers: state.layers,
       buffers: layerBuffers,
+      masks: layerMasks,
       editorSettings,
     });
   },
@@ -1472,11 +2143,22 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
   loadProjectBytes: (bytes) => {
     const loaded = loadProjectFromBytes(bytes);
     layerBuffers.clear();
+    layerMasks.clear();
     for (const [id, buf] of loaded.buffers.entries()) {
       layerBuffers.set(id, buf);
     }
+    if (loaded.masks) {
+      for (const [id, maskBuf] of loaded.masks.entries()) {
+        layerMasks.set(id, maskBuf);
+      }
+    }
     historyManager.clear();
     compositeCache.reset();
+
+    const restoredActiveMask =
+      loaded.activeMaskLayerId && layerMasks.has(loaded.activeMaskLayerId)
+        ? loaded.activeMaskLayerId
+        : null;
 
     set((s) => ({
       projectId: createProjectId(),
@@ -1487,6 +2169,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       selectedLayerId: loaded.selectedLayerId,
       activeUvRegion: loaded.activeUvRegion,
       isolatedLayerId: null,
+      activeMaskLayerId: restoredActiveMask,
       textureVersion: s.textureVersion + 1,
       undoCount: 0,
       redoCount: 0,
@@ -1510,6 +2193,7 @@ export function getCompositeBuffer(): Uint8ClampedArray {
     s.textureVersion,
     s.layers,
     layerBuffers,
+    layerMasks,
     s.format,
     s.isolatedLayerId,
   );
@@ -1529,6 +2213,7 @@ export function getSplitCompositeBuffers(): {
     s.textureVersion,
     s.layers,
     layerBuffers,
+    layerMasks,
     s.format,
     s.model,
     s.isolatedLayerId,
@@ -1537,15 +2222,49 @@ export function getSplitCompositeBuffers(): {
 }
 
 /**
- * Returns the mutable RGBA pixel buffer for the currently selected layer.
+ * Returns true if the given layer currently owns an editable mask buffer.
  */
-export function getSelectedLayerBuffer(): Uint8ClampedArray | null {
-  const s = useSkinStore.getState();
-  return layerBuffers.get(s.selectedLayerId) ?? null;
+export function hasLayerMask(layerId: string): boolean {
+  return layerMasks.has(layerId);
 }
 
 /**
- * Validates whether painting/editing tools are allowed to modify the currently selected layer.
+ * Returns the active paint buffer target (layer pixels, or layer mask when editing a mask).
+ */
+export function getActivePaintTarget(): {
+  layerId: string;
+  buffer: Uint8ClampedArray;
+  isMask: boolean;
+} | null {
+  const s = useSkinStore.getState();
+  if (s.activeMaskLayerId) {
+    const maskLayer = s.layers.find((l) => l.id === s.activeMaskLayerId);
+    const maskBuf = maskLayer ? layerMasks.get(maskLayer.id) : undefined;
+    if (maskLayer && maskBuf) {
+      return { layerId: maskLayer.id, buffer: maskBuf, isMask: true };
+    }
+  }
+  const layer = s.layers.find((l) => l.id === s.selectedLayerId);
+  if (!layer) return null;
+  if (layer.type === 'adjustment') {
+    const maskBuf = layerMasks.get(layer.id);
+    if (!maskBuf) return null;
+    return { layerId: layer.id, buffer: maskBuf, isMask: true };
+  }
+  const buf = layerBuffers.get(layer.id);
+  if (!buf) return null;
+  return { layerId: layer.id, buffer: buf, isMask: false };
+}
+
+/**
+ * Returns the mutable RGBA pixel buffer for the currently selected layer.
+ */
+export function getSelectedLayerBuffer(): Uint8ClampedArray | null {
+  return getActivePaintTarget()?.buffer ?? null;
+}
+
+/**
+ * Validates whether painting/editing tools are allowed to modify the currently selected layer or mask.
  */
 export function checkSelectedLayerEditable(): LayerActionResult {
   const s = useSkinStore.getState();
@@ -1558,6 +2277,12 @@ export function checkSelectedLayerEditable(): LayerActionResult {
   }
   if (!s.isolatedLayerId && !layer.visible) {
     return { ok: false, reason: `Layer "${layer.name}" is hidden. Show it or isolate it to paint.` };
+  }
+  if (layer.type === 'adjustment' && !layerMasks.has(layer.id)) {
+    return {
+      ok: false,
+      reason: `Add a mask to "${layer.name}" to paint its effect.`,
+    };
   }
   return { ok: true };
 }

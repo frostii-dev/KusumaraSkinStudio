@@ -1,14 +1,19 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type {
+  AdjustmentType,
   CharacterPose,
+  CurvesParams,
+  CurvesPoint,
+  HsvParams,
   LayerBlendMode,
   LayerId,
   LightingPreset,
+  RecolorParams,
   SkinFormat,
   SkinLayer,
   SkinModelType,
 } from '../types/skin';
-import { SKIN_WIDTH, getSkinHeight } from './SkinTexture';
+import { SKIN_WIDTH, createEmptyLayerBuffer, getSkinHeight } from './SkinTexture';
 import { VALID_BLEND_MODES, compositeLayerStack } from './layerCompositor';
 import { findBaseLayer, normalizeSingleBaseLayer } from './baseLayer';
 import { decodePngToRgba, encodeRgbaToPng } from './pngCodec';
@@ -28,7 +33,9 @@ const MAX_ARCHIVE_ENTRIES = 256;
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024; // 16 MB per entry
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024; // 64 MB uncompressed total
 const SAFE_LAYER_FILE_RE = /^layers\/[a-zA-Z0-9._-]+\.png$/;
+const SAFE_MASK_FILE_RE = /^masks\/[a-zA-Z0-9._-]+\.png$/;
 const SAFE_PREVIEW_FILE_RE = /^previews\/[a-zA-Z0-9._-]+\.png$/;
+const VALID_ADJUSTMENT_TYPES = new Set<AdjustmentType>(['recolor', 'curves', 'hsv']);
 const VALID_LIGHTING_PRESETS = new Set<LightingPreset>(['flat', 'soft', 'directional']);
 const VALID_POSES = new Set<CharacterPose>([
   'hero',
@@ -66,7 +73,16 @@ export interface KsspManifestLayer {
   locked: boolean;
   isBase?: boolean;
   isModified?: boolean;
-  file: string;
+  file?: string;
+  maskFile?: string;
+  type?: 'paint' | 'adjustment';
+  adjustmentType?: AdjustmentType;
+  recolor?: RecolorParams;
+  curves?: CurvesParams;
+  hsv?: HsvParams;
+  maskEnabled?: boolean;
+  maskVisible?: boolean;
+  maskInverted?: boolean;
 }
 
 export interface KsspManifest {
@@ -79,6 +95,7 @@ export interface KsspManifest {
   skinFormat: SkinFormat;
   baseLayerId: string | null;
   selectedLayerId: string;
+  activeMaskLayerId?: string | null;
   activeUvRegion: LayerId;
   preview?: string;
   editorSettings?: ProjectEditorSettings;
@@ -115,9 +132,11 @@ export interface LoadedKsspProject {
   skinFormat: SkinFormat;
   baseLayerId: string | null;
   selectedLayerId: string;
+  activeMaskLayerId?: string | null;
   activeUvRegion: LayerId;
   layers: SkinLayer[];
   buffers: Map<string, Uint8ClampedArray>;
+  masks?: Map<string, Uint8ClampedArray>;
   editorSettings?: ProjectEditorSettings;
   /** True when opened from a legacy `.kusumara` JSON project and migrated in memory. */
   migratedFromLegacy: boolean;
@@ -128,9 +147,11 @@ export interface SerializeProjectInput {
   model: SkinModelType;
   skinFormat: SkinFormat;
   selectedLayerId: string;
+  activeMaskLayerId?: string | null;
   activeUvRegion: LayerId;
   layers: SkinLayer[];
   buffers: Map<string, Uint8ClampedArray>;
+  masks?: Map<string, Uint8ClampedArray>;
   editorSettings?: ProjectEditorSettings;
 }
 
@@ -138,12 +159,17 @@ export interface SerializeProjectInput {
  * Validates that an archive entry path is strictly relative, contains no traversal
  * or backslash segments, and stays inside the allowed directory pattern.
  */
-export function isSafeArchivePath(path: string, kind: 'layer' | 'preview'): boolean {
+export function isSafeArchivePath(
+  path: string,
+  kind: 'layer' | 'mask' | 'preview',
+): boolean {
   if (!path || path.includes('\0') || path.includes('\\') || path.includes('..')) {
     return false;
   }
   if (path.startsWith('/')) return false;
-  return kind === 'layer' ? SAFE_LAYER_FILE_RE.test(path) : SAFE_PREVIEW_FILE_RE.test(path);
+  if (kind === 'layer') return SAFE_LAYER_FILE_RE.test(path);
+  if (kind === 'mask') return SAFE_MASK_FILE_RE.test(path);
+  return SAFE_PREVIEW_FILE_RE.test(path);
 }
 
 /**
@@ -220,14 +246,60 @@ export function serializeKsspProject(input: SerializeProjectInput): Uint8Array {
 
   for (let i = 0; i < normalizedLayers.length; i++) {
     const layer = normalizedLayers[i];
+    const paddedIndex = String(i + 1).padStart(3, '0');
+
+    if (layer.type === 'adjustment' && layer.adjustmentType) {
+      const maskBuf = input.masks?.get(layer.id);
+      let maskFile: string | undefined;
+      if (maskBuf && maskBuf.length === expectedByteLen) {
+        maskFile = `masks/mask_${paddedIndex}.png`;
+        archiveFiles[maskFile] = encodeRgbaToPng(maskBuf, SKIN_WIDTH, height);
+      }
+
+      manifestLayers.push({
+        id: layer.id,
+        name: layer.name,
+        visible: Boolean(layer.visible),
+        opacity: Math.max(0, Math.min(1, layer.opacity)),
+        blendMode: layer.blendMode,
+        locked: Boolean(layer.locked),
+        type: 'adjustment',
+        adjustmentType: layer.adjustmentType,
+        ...(layer.recolor ? { recolor: { ...layer.recolor } } : {}),
+        ...(layer.curves
+          ? {
+              curves: {
+                channel: layer.curves.channel,
+                pointsRgb: layer.curves.pointsRgb.map((p) => ({ ...p })),
+                pointsR: layer.curves.pointsR.map((p) => ({ ...p })),
+                pointsG: layer.curves.pointsG.map((p) => ({ ...p })),
+                pointsB: layer.curves.pointsB.map((p) => ({ ...p })),
+              },
+            }
+          : {}),
+        ...(layer.hsv ? { hsv: { ...layer.hsv } } : {}),
+        ...(layer.maskEnabled !== undefined ? { maskEnabled: Boolean(layer.maskEnabled) } : {}),
+        ...(layer.maskVisible !== undefined ? { maskVisible: Boolean(layer.maskVisible) } : {}),
+        ...(layer.maskInverted !== undefined ? { maskInverted: Boolean(layer.maskInverted) } : {}),
+        ...(maskFile ? { maskFile } : {}),
+      });
+      continue;
+    }
+
     const raw = input.buffers.get(layer.id);
     if (!raw || raw.length !== expectedByteLen) {
       throw new Error(`Layer "${layer.name}" has invalid pixel buffer length.`);
     }
 
-    const paddedIndex = String(i + 1).padStart(3, '0');
     const filePath = `layers/layer_${paddedIndex}.png`;
     archiveFiles[filePath] = encodeRgbaToPng(raw, SKIN_WIDTH, height);
+
+    const pixelMaskBuf = input.masks?.get(layer.id);
+    let pixelMaskFile: string | undefined;
+    if (pixelMaskBuf && pixelMaskBuf.length === expectedByteLen) {
+      pixelMaskFile = `masks/mask_${paddedIndex}.png`;
+      archiveFiles[pixelMaskFile] = encodeRgbaToPng(pixelMaskBuf, SKIN_WIDTH, height);
+    }
 
     manifestLayers.push({
       id: layer.id,
@@ -238,14 +310,23 @@ export function serializeKsspProject(input: SerializeProjectInput): Uint8Array {
       locked: Boolean(layer.locked),
       ...(layer.isBase ? { isBase: true } : {}),
       ...(layer.isModified ? { isModified: true } : {}),
+      ...(pixelMaskFile
+        ? {
+            maskFile: pixelMaskFile,
+            ...(layer.maskEnabled !== undefined ? { maskEnabled: Boolean(layer.maskEnabled) } : {}),
+            ...(layer.maskVisible !== undefined ? { maskVisible: Boolean(layer.maskVisible) } : {}),
+            ...(layer.maskInverted !== undefined ? { maskInverted: Boolean(layer.maskInverted) } : {}),
+          }
+        : {}),
       file: filePath,
     });
   }
 
-  // Generate flattened composite thumbnail preview (respecting visibility, opacity, blend modes)
+  // Generate flattened composite thumbnail preview (respecting visibility, opacity, blend modes, adjustments & masks)
   const composite = compositeLayerStack(
     normalizedLayers,
     input.buffers,
+    input.masks ?? new Map(),
     input.skinFormat,
     null,
   );
@@ -255,6 +336,12 @@ export function serializeKsspProject(input: SerializeProjectInput): Uint8Array {
   const validSelectedId = normalizedLayers.some((l) => l.id === input.selectedLayerId)
     ? input.selectedLayerId
     : normalizedLayers[normalizedLayers.length - 1].id;
+  const validActiveMaskId =
+    input.activeMaskLayerId &&
+    normalizedLayers.some((l) => l.id === input.activeMaskLayerId) &&
+    input.masks?.has(input.activeMaskLayerId)
+      ? input.activeMaskLayerId
+      : null;
 
   const manifest: KsspManifest = {
     format: PROJECT_FORMAT_MAGIC,
@@ -266,6 +353,7 @@ export function serializeKsspProject(input: SerializeProjectInput): Uint8Array {
     skinFormat: input.skinFormat,
     baseLayerId: baseLayer ? baseLayer.id : null,
     selectedLayerId: validSelectedId,
+    ...(validActiveMaskId ? { activeMaskLayerId: validActiveMaskId } : {}),
     activeUvRegion: input.activeUvRegion === 'outer' ? 'outer' : 'base',
     preview: previewPath,
     ...(input.editorSettings ? { editorSettings: input.editorSettings } : {}),
@@ -370,6 +458,36 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
   const seenIds = new Set<string>();
   const layers: SkinLayer[] = [];
   const buffers = new Map<string, Uint8ClampedArray>();
+  const masks = new Map<string, Uint8ClampedArray>();
+
+  const sanitizeCurvesPoints = (raw: unknown): CurvesPoint[] => {
+    if (!Array.isArray(raw)) {
+      return [
+        { x: 0, y: 0 },
+        { x: 255, y: 255 },
+      ];
+    }
+    const pts = raw
+      .filter(
+        (p): p is { x: number; y: number } =>
+          Boolean(p) &&
+          typeof p === 'object' &&
+          typeof (p as Record<string, unknown>).x === 'number' &&
+          typeof (p as Record<string, unknown>).y === 'number' &&
+          Number.isFinite((p as Record<string, unknown>).x) &&
+          Number.isFinite((p as Record<string, unknown>).y),
+      )
+      .map((p) => ({
+        x: Math.max(0, Math.min(255, p.x)),
+        y: Math.max(0, Math.min(255, p.y)),
+      }));
+    return pts.length >= 2
+      ? pts
+      : [
+          { x: 0, y: 0 },
+          { x: 255, y: 255 },
+        ];
+  };
 
   for (let i = 0; i < obj.layers.length; i++) {
     const entry = obj.layers[i];
@@ -386,6 +504,116 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
     seenIds.add(l.id);
 
     const name = typeof l.name === 'string' && l.name.trim() ? l.name.trim() : `Layer ${i + 1}`;
+    const visible = typeof l.visible === 'boolean' ? l.visible : true;
+    const opacity =
+      typeof l.opacity === 'number' && Number.isFinite(l.opacity)
+        ? Math.max(0, Math.min(1, l.opacity))
+        : 1;
+    const blendMode: LayerBlendMode =
+      typeof l.blendMode === 'string' && VALID_BLEND_MODES.has(l.blendMode as LayerBlendMode)
+        ? (l.blendMode as LayerBlendMode)
+        : 'normal';
+    const locked = typeof l.locked === 'boolean' ? l.locked : false;
+
+    if (
+      l.type === 'adjustment' &&
+      typeof l.adjustmentType === 'string' &&
+      VALID_ADJUSTMENT_TYPES.has(l.adjustmentType as AdjustmentType)
+    ) {
+      const adjustmentType = l.adjustmentType as AdjustmentType;
+      let maskPixels: Uint8ClampedArray | undefined;
+      if (typeof l.maskFile === 'string') {
+        if (!isSafeArchivePath(l.maskFile, 'mask')) {
+          throw new Error(`Layer "${name}" references an invalid or unsafe mask path.`);
+        }
+        const maskPng = files[l.maskFile];
+        if (!maskPng) {
+          throw new Error(`Missing mask image data "${l.maskFile}" for layer "${name}".`);
+        }
+        const decodedMask = decodePngToRgba(maskPng);
+        if (decodedMask.width !== SKIN_WIDTH || decodedMask.height !== expectedHeight) {
+          throw new Error(
+            `Mask for "${name}" dimensions (${decodedMask.width}×${decodedMask.height}) do not match ${skinFormat}.`,
+          );
+        }
+        maskPixels = decodedMask.pixels;
+      }
+
+      const rawRecolor = l.recolor as Record<string, unknown> | undefined;
+      const rawCurves = l.curves as Record<string, unknown> | undefined;
+      const rawHsv = l.hsv as Record<string, unknown> | undefined;
+
+      const layerMeta: SkinLayer = {
+        id: l.id,
+        name,
+        visible,
+        opacity,
+        blendMode,
+        locked,
+        type: 'adjustment',
+        adjustmentType,
+        ...(rawRecolor
+          ? {
+              recolor: {
+                sourceColor:
+                  typeof rawRecolor.sourceColor === 'string' ? rawRecolor.sourceColor : '#3b82f6',
+                targetColor:
+                  typeof rawRecolor.targetColor === 'string' ? rawRecolor.targetColor : '#84cc16',
+                hueShift: typeof rawRecolor.hueShift === 'number' ? rawRecolor.hueShift : 0,
+                saturation: typeof rawRecolor.saturation === 'number' ? rawRecolor.saturation : 0,
+                lightness: typeof rawRecolor.lightness === 'number' ? rawRecolor.lightness : 0,
+                tolerance: typeof rawRecolor.tolerance === 'number' ? rawRecolor.tolerance : 35,
+                preserveLuminance: rawRecolor.preserveLuminance !== false,
+                strength: typeof rawRecolor.strength === 'number' ? rawRecolor.strength : 1,
+                ...(typeof rawRecolor.selective === 'boolean'
+                  ? { selective: rawRecolor.selective }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(rawCurves
+          ? {
+              curves: {
+                channel:
+                  rawCurves.channel === 'r' ||
+                  rawCurves.channel === 'g' ||
+                  rawCurves.channel === 'b'
+                    ? rawCurves.channel
+                    : 'rgb',
+                pointsRgb: sanitizeCurvesPoints(rawCurves.pointsRgb),
+                pointsR: sanitizeCurvesPoints(rawCurves.pointsR),
+                pointsG: sanitizeCurvesPoints(rawCurves.pointsG),
+                pointsB: sanitizeCurvesPoints(rawCurves.pointsB),
+              },
+            }
+          : {}),
+        ...(rawHsv
+          ? {
+              hsv: {
+                hue: typeof rawHsv.hue === 'number' ? rawHsv.hue : 0,
+                saturation: typeof rawHsv.saturation === 'number' ? rawHsv.saturation : 0,
+                vibrance: typeof rawHsv.vibrance === 'number' ? rawHsv.vibrance : 0,
+                lightness: typeof rawHsv.lightness === 'number' ? rawHsv.lightness : 0,
+                colorize: rawHsv.colorize === true,
+                colorizeColor:
+                  typeof rawHsv.colorizeColor === 'string' ? rawHsv.colorizeColor : '#84cc16',
+                strength: typeof rawHsv.strength === 'number' ? rawHsv.strength : 1,
+              },
+            }
+          : {}),
+        ...(typeof l.maskEnabled === 'boolean' ? { maskEnabled: l.maskEnabled } : {}),
+        ...(typeof l.maskVisible === 'boolean' ? { maskVisible: l.maskVisible } : {}),
+        ...(typeof l.maskInverted === 'boolean' ? { maskInverted: l.maskInverted } : {}),
+      };
+
+      layers.push(layerMeta);
+      buffers.set(l.id, createEmptyLayerBuffer(skinFormat));
+      if (maskPixels) {
+        masks.set(l.id, maskPixels);
+      }
+      continue;
+    }
+
     const fileRef = l.file;
     if (typeof fileRef !== 'string' || !isSafeArchivePath(fileRef, 'layer')) {
       throw new Error(`Layer "${name}" references an invalid or unsafe archive path.`);
@@ -414,18 +642,26 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
       throw new Error(`Layer "${name}" decoded pixel length is invalid.`);
     }
 
-    const visible = typeof l.visible === 'boolean' ? l.visible : true;
-    const opacity =
-      typeof l.opacity === 'number' && Number.isFinite(l.opacity)
-        ? Math.max(0, Math.min(1, l.opacity))
-        : 1;
-    const blendMode: LayerBlendMode =
-      typeof l.blendMode === 'string' && VALID_BLEND_MODES.has(l.blendMode as LayerBlendMode)
-        ? (l.blendMode as LayerBlendMode)
-        : 'normal';
-    const locked = typeof l.locked === 'boolean' ? l.locked : false;
     const isBase = l.isBase === true;
     const isModified = l.isModified === true;
+
+    let pixelMaskPixels: Uint8ClampedArray | undefined;
+    if (typeof l.maskFile === 'string') {
+      if (!isSafeArchivePath(l.maskFile, 'mask')) {
+        throw new Error(`Layer "${name}" references an invalid or unsafe mask path.`);
+      }
+      const maskPng = files[l.maskFile];
+      if (!maskPng) {
+        throw new Error(`Missing mask image data "${l.maskFile}" for layer "${name}".`);
+      }
+      const decodedMask = decodePngToRgba(maskPng);
+      if (decodedMask.width !== SKIN_WIDTH || decodedMask.height !== expectedHeight) {
+        throw new Error(
+          `Mask for "${name}" dimensions (${decodedMask.width}×${decodedMask.height}) do not match ${skinFormat}.`,
+        );
+      }
+      pixelMaskPixels = decodedMask.pixels;
+    }
 
     layers.push({
       id: l.id,
@@ -436,8 +672,18 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
       locked,
       ...(isBase ? { isBase: true } : {}),
       ...(isModified ? { isModified: true } : {}),
+      ...(pixelMaskPixels
+        ? {
+            ...(typeof l.maskEnabled === 'boolean' ? { maskEnabled: l.maskEnabled } : {}),
+            ...(typeof l.maskVisible === 'boolean' ? { maskVisible: l.maskVisible } : {}),
+            ...(typeof l.maskInverted === 'boolean' ? { maskInverted: l.maskInverted } : {}),
+          }
+        : {}),
     });
     buffers.set(l.id, decoded.pixels);
+    if (pixelMaskPixels) {
+      masks.set(l.id, pixelMaskPixels);
+    }
   }
 
   const rawBaseId =
@@ -467,15 +713,22 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
       ? obj.skinName.trim()
       : 'Untitled Skin';
 
+  const rawActiveMaskId =
+    typeof obj.activeMaskLayerId === 'string' && masks.has(obj.activeMaskLayerId)
+      ? obj.activeMaskLayerId
+      : null;
+
   return {
     skinName,
     model,
     skinFormat,
     baseLayerId: resolvedBase ? resolvedBase.id : null,
     selectedLayerId,
+    activeMaskLayerId: rawActiveMaskId,
     activeUvRegion,
     layers: normalizedLayers,
     buffers,
+    masks,
     editorSettings: sanitizeEditorSettings(obj.editorSettings),
     migratedFromLegacy: false,
   };

@@ -64,12 +64,16 @@ import {
   computeFitZoom2D,
   type Tool2DActionItem,
 } from '../engine/workspaceTools';
+import { buildMaskVisualizationBuffer } from '../engine/adjustmentCompositor';
 import {
   checkSelectedLayerEditable,
+  getActivePaintTarget,
   getCompositeBuffer,
   layerBuffers,
+  layerMasks,
   useSkinStore,
 } from '../stores/skinStore';
+import { colorPreviewBus } from '../engine/colorPreviewBus';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { BodyPartId, PixelChange, SelectionRect, ToolId } from '../types/skin';
@@ -95,8 +99,23 @@ import {
   applySelectionTransformState,
   cancelSelectionTransform,
   commitSelectionTransform,
+  copyActiveSelection,
+  cutActiveSelection,
+  deleteActiveSelectionPixels,
   enterSelectionTransform,
+  fillActiveSelectionWithFg,
+  pasteFromClipboard,
+  resetSelectionTransform,
+  selectAllCanvas,
 } from '../engine/selectionWorkflow';
+import { wrapAngleDeg } from '../engine/selectionTransform';
+import {
+  buildCanvas2dContextMenu,
+  buildToolbarContextMenu,
+  buildToolButtonContextMenu,
+} from '../engine/contextMenuBuilders';
+import { isRightDragExceeded } from '../engine/contextMenuRegistry';
+import { openContextMenuFromEvent, useContextMenuStore } from '../stores/contextMenuStore';
 import {
   hoverSyncBus,
   normalizeOpaqueHex,
@@ -220,9 +239,22 @@ export const TextureEditor: React.FC = () => {
     null | 'paint' | 'pan' | 'shape' | 'gradient' | 'select' | 'move' | 'transform'
   >(null);
   const panStartRef = useRef({ mx: 0, my: 0, px: 0, py: 0 });
+  const rightClickStartRef = useRef<{
+    mx: number;
+    my: number;
+    px: number;
+    py: number;
+    active: boolean;
+    dragged: boolean;
+  }>({ mx: 0, my: 0, px: 0, py: 0, active: false, dragged: false });
+  const rightDragOccurredRef = useRef(false);
+  const rightDragClearTimerRef = useRef<number | null>(null);
+  const rightClickWindowCleanupRef = useRef<(() => void) | null>(null);
   const shapeStartRef = useRef({ x: 0, y: 0 });
   const lastPxRef = useRef<{ x: number; y: number } | null>(null);
   const strokeSessionRef = useRef<BrushStrokeSession | null>(null);
+  const strokeIsMaskRef = useRef(false);
+  const strokeLayerIdRef = useRef('');
   const selectBeforeRef = useRef<SelectionRect | null>(null);
   const freehandPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const moveSnapshotRef = useRef<Uint8ClampedArray | null>(null);
@@ -234,21 +266,31 @@ export const TextureEditor: React.FC = () => {
   } | null>(null);
   const marchOffsetRef = useRef(0);
   const spaceHeldRef = useRef(false);
+  const scratchImageDataRef = useRef<ImageData | null>(null);
 
   const model = useSkinStore((s) => s.model);
   const format = useSkinStore((s) => s.format);
   const activeUvRegion = useSkinStore((s) => s.activeUvRegion);
   const selectedLayerId = useSkinStore((s) => s.selectedLayerId);
   const isolatedLayerId = useSkinStore((s) => s.isolatedLayerId);
+  const activeMaskLayerId = useSkinStore((s) => s.activeMaskLayerId);
   const layers = useSkinStore((s) => s.layers);
   const textureVersion = useSkinStore((s) => s.textureVersion);
   const setActiveUvRegion = useSkinStore((s) => s.setActiveUvRegion);
+  const toggleMaskEditing = useSkinStore((s) => s.toggleMaskEditing);
+  const toggleMaskVisible = useSkinStore((s) => s.toggleMaskVisible);
+  const toggleMaskInvert = useSkinStore((s) => s.toggleMaskInvert);
 
   const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
+  const selectedHasMask = Boolean(selectedLayer && layerMasks.has(selectedLayer.id));
+  const isMaskActive = Boolean(
+    selectedLayer && activeMaskLayerId === selectedLayer.id && selectedHasMask,
+  );
+  const showMaskPreview = Boolean(
+    selectedLayer && selectedLayer.maskVisible && selectedHasMask,
+  );
 
   const activeTool2d = useToolStore((s) => s.activeTool2d);
-  const primaryColor = useToolStore((s) => s.primaryColor);
-  const secondaryColor = useToolStore((s) => s.secondaryColor);
   const toolSettings2d = useToolStore((s) => s.settingsByTool[s.activeTool2d]);
   const selectionShape2d = useToolStore((s) => s.settingsByTool.select.selectionShape);
   const mirror = useToolStore((s) => s.mirror);
@@ -327,6 +369,16 @@ export const TextureEditor: React.FC = () => {
     setZoom2d(fitZoom);
     setPan({ x: 0, y: 0 });
   }, [fit2dSeq, texHeight, setZoom2d]);
+
+  useEffect(() => {
+    return () => {
+      rightClickWindowCleanupRef.current?.();
+      if (rightDragClearTimerRef.current !== null) {
+        window.clearTimeout(rightDragClearTimerRef.current);
+        rightDragClearTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const syncCoordReadout = useCallback(
     (
@@ -459,14 +511,16 @@ export const TextureEditor: React.FC = () => {
         octx.setLineDash([]);
       }
 
-      octx.fillStyle = primaryColor;
+      octx.fillStyle = colorPreviewBus.getCurrent() ?? useToolStore.getState().primaryColor;
       octx.beginPath();
       octx.arc(gx0, gy0, 4, 0, Math.PI * 2);
       octx.fill();
       octx.stroke();
 
       octx.fillStyle =
-        toolSettings2d.gradientColorMode === 'fgToTransparent' ? 'transparent' : secondaryColor;
+        toolSettings2d.gradientColorMode === 'fgToTransparent'
+          ? 'transparent'
+          : useToolStore.getState().secondaryColor;
       octx.beginPath();
       octx.arc(gx1, gy1, 4, 0, Math.PI * 2);
       octx.fill();
@@ -606,10 +660,12 @@ export const TextureEditor: React.FC = () => {
       );
 
       const primaryOpaque = normalizeOpaqueHex(
-        isSyncedFrom3d ? syncState.colorHex : primaryColor,
+        isSyncedFrom3d
+          ? syncState.colorHex
+          : (colorPreviewBus.getCurrent() ?? toolState.primaryColor),
       );
       const secondaryOpaque = normalizeOpaqueHex(
-        isSyncedFrom3d ? syncState.secondaryColorHex : secondaryColor,
+        isSyncedFrom3d ? syncState.secondaryColorHex : toolState.secondaryColor,
       );
 
       const isEyedropper =
@@ -776,8 +832,6 @@ export const TextureEditor: React.FC = () => {
     shapePreview,
     lassoPreview,
     activeTool2d,
-    primaryColor,
-    secondaryColor,
     toolSettings2d,
     mirror,
     cloneSource,
@@ -819,16 +873,30 @@ export const TextureEditor: React.FC = () => {
 
     const drawLayerBuffer = (buffer: Uint8ClampedArray, opacity: number) => {
       if (opacity <= 0) return;
-      offCtx.clearRect(0, 0, w, h);
-      offCtx.putImageData(new ImageData(new Uint8ClampedArray(buffer), w, h), 0, 0);
+      if (
+        !scratchImageDataRef.current ||
+        scratchImageDataRef.current.width !== w ||
+        scratchImageDataRef.current.height !== h
+      ) {
+        scratchImageDataRef.current = new ImageData(w, h);
+      }
+      scratchImageDataRef.current.data.set(buffer.subarray(0, w * h * 4));
+      offCtx.putImageData(scratchImageDataRef.current, 0, 0);
       ctx.save();
       ctx.globalAlpha = opacity;
       ctx.drawImage(off, 0, 0, w, h, 0, 0, canvas.width, canvas.height);
       ctx.restore();
     };
 
-    // Render cached full composited stack (respecting visibility, opacity, blend modes, and Isolated Layer Mode)
-    const compositeBuf = getCompositeBuffer();
+    // Render grayscale mask preview if enabled on any masked selected layer; otherwise full composited stack
+    const compositeBuf =
+      selectedLayer && selectedLayer.maskVisible && layerMasks.has(selectedLayer.id)
+        ? buildMaskVisualizationBuffer(
+            layerMasks.get(selectedLayer.id),
+            format,
+            Boolean(selectedLayer.maskInverted),
+          )
+        : getCompositeBuffer();
     drawLayerBuffer(compositeBuf, 1);
 
     // UV regions & body-part highlight
@@ -840,8 +908,6 @@ export const TextureEditor: React.FC = () => {
       ctx.restore();
       for (const r of activeRects) {
         if (r.part !== activeBodyPart) continue;
-        offCtx.clearRect(0, 0, w, h);
-        offCtx.putImageData(new ImageData(new Uint8ClampedArray(compositeBuf), w, h), 0, 0);
         ctx.save();
         ctx.globalAlpha = 1;
         ctx.drawImage(
@@ -883,14 +949,16 @@ export const TextureEditor: React.FC = () => {
         ctx.setLineDash([]);
       }
 
-      ctx.fillStyle = primaryColor;
+      ctx.fillStyle = colorPreviewBus.getCurrent() ?? useToolStore.getState().primaryColor;
       ctx.beginPath();
       ctx.arc(gx0, gy0, 4, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle =
-        toolSettings2d.gradientColorMode === 'fgToTransparent' ? 'transparent' : secondaryColor;
+        toolSettings2d.gradientColorMode === 'fgToTransparent'
+          ? 'transparent'
+          : useToolStore.getState().secondaryColor;
       ctx.beginPath();
       ctx.arc(gx1, gy1, 4, 0, Math.PI * 2);
       ctx.fill();
@@ -908,7 +976,10 @@ export const TextureEditor: React.FC = () => {
               toolSettings2d.rectFilled,
             );
 
-      const previewColor = hexToRgba(primaryColor, 220);
+      const previewColor = hexToRgba(
+        colorPreviewBus.getCurrent() ?? useToolStore.getState().primaryColor,
+        220,
+      );
       ctx.save();
       ctx.fillStyle = `rgba(${previewColor.r},${previewColor.g},${previewColor.b},${toolSettings2d.brushOpacity})`;
       const previewCtx = {
@@ -934,14 +1005,14 @@ export const TextureEditor: React.FC = () => {
     activeUvRegion,
     selectedLayerId,
     isolatedLayerId,
+    selectedLayer,
+    showMaskPreview,
     layers,
     zoom,
     activeBodyPart,
     selection,
     shapePreview,
     activeTool2d,
-    primaryColor,
-    secondaryColor,
     toolSettings2d,
     mirror,
   ]);
@@ -995,7 +1066,7 @@ export const TextureEditor: React.FC = () => {
     };
   }, [drawOverlayCanvas]);
 
-  // Refresh active 2D->3D hover metadata immediately when tool, color, size, model, or UV region changes
+  // Refresh active 2D->3D hover metadata immediately when tool, size, model, or UV region changes
   useEffect(() => {
     if (mode2d === 'pan') {
       hoverSyncBus.clearFromSource('2d');
@@ -1004,6 +1075,7 @@ export const TextureEditor: React.FC = () => {
     }
     const pt = localHoverPxRef.current;
     if (!pt || draggingModeRef.current) return;
+    const toolState = useToolStore.getState();
     const targets = resolve2dPixelTo3dTargets(pt.x, pt.y, model, format, activeUvRegion);
     const cap = TOOL_CAPABILITIES[activeTool2d];
     hoverSyncBus.setHover({
@@ -1021,13 +1093,11 @@ export const TextureEditor: React.FC = () => {
             ? 'eyedropper'
             : 'paint',
       brushSize: cap?.hasSize ? toolSettings2d.brushSize : 1,
-      colorHex: normalizeOpaqueHex(primaryColor),
-      secondaryColorHex: normalizeOpaqueHex(secondaryColor),
+      colorHex: normalizeOpaqueHex(colorPreviewBus.getCurrent() ?? toolState.primaryColor),
+      secondaryColorHex: normalizeOpaqueHex(toolState.secondaryColor),
     });
   }, [
     activeTool2d,
-    primaryColor,
-    secondaryColor,
     toolSettings2d.brushSize,
     model,
     format,
@@ -1036,16 +1106,66 @@ export const TextureEditor: React.FC = () => {
     drawOverlayCanvas,
   ]);
 
-  const getPixelFromEvent = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+  // Update 2D overlay cursor imperatively on live color-picker drags or committed color changes
+  // without re-rendering TextureEditor or redrawing the base texture canvas.
+  useEffect(() => {
+    const syncColorCursor = () => {
+      if (localHoverPxRef.current && !draggingModeRef.current && mode2d !== 'pan') {
+        drawOverlayCanvas();
+        const pt = localHoverPxRef.current;
+        const toolState = useToolStore.getState();
+        const targets = resolve2dPixelTo3dTargets(pt.x, pt.y, model, format, activeUvRegion);
+        const cap = TOOL_CAPABILITIES[activeTool2d];
+        hoverSyncBus.setHover({
+          source: '2d',
+          x: pt.x,
+          y: pt.y,
+          target: targets[0] ?? null,
+          extraTargets: targets.slice(1),
+          faceRect: targets[0]?.faceRect ?? null,
+          tool: activeTool2d,
+          toolMode:
+            activeTool2d === 'eraser'
+              ? 'erase'
+              : activeTool2d === 'eyedropper'
+                ? 'eyedropper'
+                : 'paint',
+          brushSize: cap?.hasSize ? toolState.settingsByTool[activeTool2d].brushSize : 1,
+          colorHex: normalizeOpaqueHex(colorPreviewBus.getCurrent() ?? toolState.primaryColor),
+          secondaryColorHex: normalizeOpaqueHex(toolState.secondaryColor),
+        });
+      }
+    };
+    const unsubPreview = colorPreviewBus.subscribe(syncColorCursor);
+    const unsubStore = useToolStore.subscribe((state, prevState) => {
+      if (
+        state.primaryColor !== prevState.primaryColor ||
+        state.secondaryColor !== prevState.secondaryColor
+      ) {
+        syncColorCursor();
+      }
+    });
+    return () => {
+      unsubPreview();
+      unsubStore();
+    };
+  }, [activeTool2d, model, format, activeUvRegion, mode2d, drawOverlayCanvas]);
+
+  const getPixelFromClient = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
     const scaleX = rect.width / SKIN_WIDTH;
     const scaleY = rect.height / texHeight;
     if (scaleX <= 0 || scaleY <= 0) return null;
-    const x = Math.floor((e.clientX - rect.left) / scaleX);
-    const y = Math.floor((e.clientY - rect.top) / scaleY);
+    const x = Math.floor((clientX - rect.left) / scaleX);
+    const y = Math.floor((clientY - rect.top) / scaleY);
     if (x < 0 || y < 0 || x >= SKIN_WIDTH || y >= texHeight) return null;
     return { x, y };
   };
+
+  const getPixelFromEvent = (e: React.PointerEvent<HTMLCanvasElement>) =>
+    getPixelFromClient(e.clientX, e.clientY);
 
   const getContinuousTexelFromClient = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -1124,9 +1244,129 @@ export const TextureEditor: React.FC = () => {
     }
   };
 
+  const beginRightClickCandidate = (clientX: number, clientY: number) => {
+    rightClickWindowCleanupRef.current?.();
+    if (rightDragClearTimerRef.current !== null) {
+      window.clearTimeout(rightDragClearTimerRef.current);
+      rightDragClearTimerRef.current = null;
+    }
+    rightDragOccurredRef.current = false;
+    rightClickStartRef.current = {
+      mx: clientX,
+      my: clientY,
+      px: pan.x,
+      py: pan.y,
+      active: true,
+      dragged: false,
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onWindowMove, true);
+      window.removeEventListener('pointerup', onWindowUp, true);
+      window.removeEventListener('pointercancel', onWindowCancel, true);
+      window.removeEventListener('blur', onWindowCancel);
+      if (rightClickWindowCleanupRef.current === cleanup) {
+        rightClickWindowCleanupRef.current = null;
+      }
+    };
+
+    const onWindowMove = (moveEv: PointerEvent) => {
+      const rc = rightClickStartRef.current;
+      if (!rc.active) return;
+
+      if (!rc.dragged) {
+        if (!isRightDragExceeded(rc.mx, rc.my, moveEv.clientX, moveEv.clientY, 4)) {
+          return;
+        }
+        rc.dragged = true;
+        rightDragOccurredRef.current = true;
+        draggingModeRef.current = 'pan';
+        panStartRef.current = { mx: rc.mx, my: rc.my, px: rc.px, py: rc.py };
+        const cm = useContextMenuStore.getState();
+        if (cm.session?.source === 'canvas-2d') {
+          cm.closeContextMenu();
+        }
+      }
+
+      if (draggingModeRef.current === 'pan') {
+        setPan({
+          x: rc.px + (moveEv.clientX - rc.mx),
+          y: rc.py + (moveEv.clientY - rc.my),
+        });
+      }
+    };
+
+    const finalizeRightDrag = () => {
+      cleanup();
+      const rc = rightClickStartRef.current;
+      const wasDragged = rc.dragged;
+      rc.active = false;
+      if (wasDragged) {
+        rightDragOccurredRef.current = true;
+        if (draggingModeRef.current === 'pan') {
+          draggingModeRef.current = null;
+        }
+        if (rightDragClearTimerRef.current !== null) {
+          window.clearTimeout(rightDragClearTimerRef.current);
+        }
+        rightDragClearTimerRef.current = window.setTimeout(() => {
+          rightDragOccurredRef.current = false;
+          rightClickStartRef.current.dragged = false;
+          rightDragClearTimerRef.current = null;
+        }, 120);
+      }
+    };
+
+    const onWindowUp = (upEv: PointerEvent) => {
+      if (upEv.button !== 2 && (upEv.buttons & 2) !== 0) return;
+      finalizeRightDrag();
+    };
+
+    const onWindowCancel = () => {
+      finalizeRightDrag();
+    };
+
+    window.addEventListener('pointermove', onWindowMove, true);
+    window.addEventListener('pointerup', onWindowUp, true);
+    window.addEventListener('pointercancel', onWindowCancel, true);
+    window.addEventListener('blur', onWindowCancel);
+    rightClickWindowCleanupRef.current = cleanup;
+  };
+
+  const promoteRightDragToPan = (e: React.PointerEvent<HTMLElement>): boolean => {
+    const rc = rightClickStartRef.current;
+    if (!rc.active || rc.dragged) return false;
+    if (!isRightDragExceeded(rc.mx, rc.my, e.clientX, e.clientY, 4)) return false;
+
+    rc.dragged = true;
+    rightDragOccurredRef.current = true;
+    draggingModeRef.current = 'pan';
+    panStartRef.current = { mx: rc.mx, my: rc.my, px: rc.px, py: rc.py };
+    const cm = useContextMenuStore.getState();
+    if (cm.session?.source === 'canvas-2d') {
+      cm.closeContextMenu();
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic capture failures
+    }
+    setPan({
+      x: rc.px + (e.clientX - rc.mx),
+      y: rc.py + (e.clientY - rc.my),
+    });
+    return true;
+  };
+
   const handleWellPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setActivePane('2d');
-    if (e.button === 1 || e.button === 2 || spaceHeldRef.current || mode2d === 'pan') {
+    if (e.button === 2) {
+      if (e.target === canvasRef.current) return; // canvas handler records it
+      if (draggingModeRef.current) return;
+      beginRightClickCandidate(e.clientX, e.clientY);
+      return;
+    }
+    if (e.button === 1 || spaceHeldRef.current || mode2d === 'pan') {
       if (e.target === canvasRef.current) return; // canvas handler takes care of it
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1136,6 +1376,9 @@ export const TextureEditor: React.FC = () => {
   };
 
   const handleWellPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (promoteRightDragToPan(e)) {
+      return;
+    }
     if (draggingModeRef.current === 'pan') {
       setPan({
         x: panStartRef.current.px + (e.clientX - panStartRef.current.mx),
@@ -1151,10 +1394,16 @@ export const TextureEditor: React.FC = () => {
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     setActivePane('2d');
 
-    // Dedicated Pan mode, middle-click, right-click, or Space+drag pans canvas
+    // Defer right-click pan until pointer moves > 4px so clean right-click opens context menu
+    if (e.button === 2) {
+      if (draggingModeRef.current) return;
+      beginRightClickCandidate(e.clientX, e.clientY);
+      return;
+    }
+
+    // Dedicated Pan mode, middle-click, or Space+drag pans canvas immediately
     if (
       e.button === 1 ||
-      e.button === 2 ||
       spaceHeldRef.current ||
       useEditorStore.getState().mode2d === 'pan'
     ) {
@@ -1170,9 +1419,11 @@ export const TextureEditor: React.FC = () => {
     const editorState = useEditorStore.getState();
     const activeTool = toolState.activeTool2d;
     const currentSettings = toolState.settingsByTool[activeTool];
-    const targetLayerId = skinState.selectedLayerId;
+    const paintTarget = getActivePaintTarget();
+    const targetLayerId = paintTarget?.layerId ?? skinState.selectedLayerId;
     const uvRegion = skinState.activeUvRegion;
-    const activeBuffer = layerBuffers.get(targetLayerId);
+    const activeBuffer = paintTarget?.buffer ?? layerBuffers.get(targetLayerId);
+    const targetIsMask = Boolean(paintTarget?.isMask);
     const color = hexToRgba(toolState.primaryColor, 255);
 
     // Interactive transform hit-test when transform handles/box are active
@@ -1257,7 +1508,12 @@ export const TextureEditor: React.FC = () => {
         },
       );
       if (changes.length > 0) {
-        skinState.commitHistory('Bucket Fill', targetLayerId, changes);
+        skinState.commitHistory(
+          targetIsMask ? 'Mask Bucket Fill' : 'Bucket Fill',
+          targetLayerId,
+          changes,
+          targetIsMask,
+        );
         skinState.bumpTexture();
         toolState.addRecentColor(toolState.primaryColor);
       }
@@ -1329,6 +1585,8 @@ export const TextureEditor: React.FC = () => {
 
     draggingModeRef.current = 'paint';
     lastPxRef.current = pt;
+    strokeLayerIdRef.current = targetLayerId;
+    strokeIsMaskRef.current = targetIsMask;
 
     const cloneBuf = toolState.cloneSource
       ? (toolState.cloneSource.layerId
@@ -1365,6 +1623,10 @@ export const TextureEditor: React.FC = () => {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (promoteRightDragToPan(e)) {
+      return;
+    }
+
     if (draggingModeRef.current === 'pan') {
       setPan({
         x: panStartRef.current.px + (e.clientX - panStartRef.current.mx),
@@ -1490,7 +1752,8 @@ export const TextureEditor: React.FC = () => {
     }
 
     if (draggingModeRef.current === 'move' && moveSnapshotRef.current) {
-      const targetBuf = layerBuffers.get(skinState.selectedLayerId);
+      const target = getActivePaintTarget();
+      const targetBuf = target?.buffer ?? layerBuffers.get(skinState.selectedLayerId);
       if (!targetBuf) return;
       const dx = pt.x - shapeStartRef.current.x;
       const dy = pt.y - shapeStartRef.current.y;
@@ -1527,9 +1790,25 @@ export const TextureEditor: React.FC = () => {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLElement>) => {
+    if (rightClickStartRef.current.active) {
+      rightClickStartRef.current.active = false;
+      if (rightClickStartRef.current.dragged) {
+        rightDragClearTimerRef.current = window.setTimeout(() => {
+          rightDragOccurredRef.current = false;
+          rightDragClearTimerRef.current = null;
+        }, 120);
+      }
+    }
     const mode = draggingModeRef.current;
     if (!mode) return;
+    if (e && e.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
     draggingModeRef.current = null;
     if (mode === 'transform') {
       transformDragRef.current = null;
@@ -1542,8 +1821,10 @@ export const TextureEditor: React.FC = () => {
     const activeTool = toolState.activeTool2d;
     const currentSettings = toolState.settingsByTool[activeTool];
 
-    const activeLayerId = skinState.selectedLayerId;
-    const activeBuffer = layerBuffers.get(activeLayerId);
+    const paintTarget = getActivePaintTarget();
+    const activeLayerId = strokeLayerIdRef.current || paintTarget?.layerId || skinState.selectedLayerId;
+    const activeBuffer = paintTarget?.buffer ?? layerBuffers.get(activeLayerId);
+    const activeIsMask = mode === 'paint' ? strokeIsMaskRef.current : Boolean(paintTarget?.isMask);
     const uvRegion = skinState.activeUvRegion;
 
     if (mode === 'paint') {
@@ -1556,9 +1837,10 @@ export const TextureEditor: React.FC = () => {
         if (changes.length > 0) {
           const cap = TOOL_CAPABILITIES[activeTool];
           skinState.commitHistory(
-            `${cap?.label ?? 'Brush'} Stroke`,
+            `${activeIsMask ? 'Mask ' : ''}${cap?.label ?? 'Brush'} Stroke`,
             activeLayerId,
             changes,
+            activeIsMask,
           );
           skinState.bumpTexture();
           if (
@@ -1608,7 +1890,12 @@ export const TextureEditor: React.FC = () => {
       );
       setShapePreview(null);
       if (changes.length > 0) {
-        skinState.commitHistory('Gradient Fill', activeLayerId, changes);
+        skinState.commitHistory(
+          activeIsMask ? 'Mask Gradient Fill' : 'Gradient Fill',
+          activeLayerId,
+          changes,
+          activeIsMask,
+        );
         skinState.bumpTexture();
         toolState.addRecentColor(toolState.primaryColor);
       }
@@ -1643,9 +1930,12 @@ export const TextureEditor: React.FC = () => {
       setShapePreview(null);
       if (changes.length > 0) {
         skinState.commitHistory(
-          activeTool === 'line' ? 'Draw Line' : 'Draw Rectangle',
+          activeTool === 'line'
+            ? (activeIsMask ? 'Mask Draw Line' : 'Draw Line')
+            : (activeIsMask ? 'Mask Draw Rectangle' : 'Draw Rectangle'),
           activeLayerId,
           changes,
+          activeIsMask,
         );
         skinState.bumpTexture();
         toolState.addRecentColor(toolState.primaryColor);
@@ -1677,7 +1967,12 @@ export const TextureEditor: React.FC = () => {
       moveSnapshotRef.current = null;
       moveStartSelectionRef.current = null;
       if (realChanges.length > 0) {
-        skinState.commitHistory('Move Pixels', activeLayerId, realChanges);
+        skinState.commitHistory(
+          activeIsMask ? 'Move Mask Pixels' : 'Move Pixels',
+          activeLayerId,
+          realChanges,
+          activeIsMask,
+        );
       }
     }
   };
@@ -1708,6 +2003,188 @@ export const TextureEditor: React.FC = () => {
     return true;
   };
 
+  const handleCanvasContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const wasDragged = rightDragOccurredRef.current || rightClickStartRef.current.dragged;
+    if (wasDragged) {
+      rightClickStartRef.current.active = false;
+      rightClickStartRef.current.dragged = false;
+      rightDragOccurredRef.current = false;
+      return;
+    }
+
+    if (draggingModeRef.current && draggingModeRef.current !== 'pan') return;
+
+    const pt = getPixelFromClient(e.clientX, e.clientY);
+    openContextMenuFromEvent(e, 'canvas-2d', () => {
+      const skin = useSkinStore.getState();
+      const tool = useToolStore.getState();
+      const ed = useEditorStore.getState();
+      const layer = skin.layers.find((l) => l.id === skin.selectedLayerId) ?? skin.layers[0];
+      const isMaskEditing = Boolean(
+        layer && skin.activeMaskLayerId === layer.id && layerMasks.has(layer.id),
+      );
+      const uvFace = pt
+        ? (findUVRectAt(pt.x, pt.y, skin.model, skin.format, skin.activeUvRegion) ??
+            findUVRectAt(
+              pt.x,
+              pt.y,
+              skin.model,
+              skin.format,
+              skin.activeUvRegion === 'base' ? 'outer' : 'base',
+            ))
+        : null;
+      const sample = pt ? getPixel(getCompositeBuffer(), skin.format, pt.x, pt.y) : null;
+      const sampleHex = sample && sample.a > 0 ? rgbToHex(sample.r, sample.g, sample.b) : null;
+
+      return buildCanvas2dContextMenu({
+        hasSelection: Boolean(tool.selection || tool.transformSession),
+        hasClipboard: Boolean(tool.clipboard),
+        isTransforming: Boolean(tool.transformSession),
+        hasTransformSession: Boolean(tool.transformSession),
+        isLocked: Boolean(layer?.locked),
+        isAdjustment: layer?.type === 'adjustment',
+        isMaskEditing,
+        hasMask: Boolean(layer && layerMasks.has(layer.id)),
+        canUndo: skin.undoCount > 0,
+        canRedo: skin.redoCount > 0,
+        hasOpaqueSample: Boolean(sampleHex),
+        sampleHex,
+        uvFaceLabel: uvFace ? `${uvFace.part} ${uvFace.face}` : null,
+        activeUvRegion: skin.activeUvRegion,
+        showPixelGrid: ed.showPixelGrid2d,
+        showRegionOutlines: ed.showRegionOutlines2d,
+        showRegionLabels: ed.showRegionLabels2d,
+        mode2dPan: ed.mode2d === 'pan',
+        zoom: ed.zoom2d,
+        onCut: () => cutActiveSelection(),
+        onCopy: () => copyActiveSelection(),
+        onPaste: () => pasteFromClipboard(),
+        onDeleteSelectionPixels: () => deleteActiveSelectionPixels(),
+        onSelectAll: () => selectAllCanvas(),
+        onSelectUvFace: () => {
+          if (!uvFace) return;
+          if (useToolStore.getState().transformSession) commitSelectionTransform();
+          useToolStore.getState().setSelection({
+            x: uvFace.x,
+            y: uvFace.y,
+            w: uvFace.w,
+            h: uvFace.h,
+          });
+          ed.setMode2d('tool');
+        },
+        onFillSelection: () => fillActiveSelectionWithFg(),
+        onAddMaskFromSelection: () => {
+          if (!layer || !tool.selection) return;
+          const res = skin.addLayerMask(layer.id, 'selection', tool.selection);
+          if (!res.ok) ed.showToast(res.reason || 'Could not add mask', 'error');
+          else ed.showToast(`Created mask from selection on "${layer.name}"`, 'success');
+        },
+        onDeselect: () => {
+          if (useToolStore.getState().transformSession) cancelSelectionTransform();
+          useToolStore.getState().setSelection(null);
+        },
+        onEnterTransform: () => enterSelectionTransform(),
+        onTransformFlipH: () => {
+          const cur = useToolStore.getState().transformSession?.transform;
+          applySelectionTransformState({ flipH: !(cur?.flipH ?? false) });
+        },
+        onTransformFlipV: () => {
+          const cur = useToolStore.getState().transformSession?.transform;
+          applySelectionTransformState({ flipV: !(cur?.flipV ?? false) });
+        },
+        onTransformRotate90: () => {
+          const cur = useToolStore.getState().transformSession?.transform.angleDeg ?? 0;
+          applySelectionTransformState({ angleDeg: wrapAngleDeg(cur + 90) });
+        },
+        onTransformRotate180: () => {
+          const cur = useToolStore.getState().transformSession?.transform.angleDeg ?? 0;
+          applySelectionTransformState({ angleDeg: wrapAngleDeg(cur + 180) });
+        },
+        onTransformRotate270: () => {
+          const cur = useToolStore.getState().transformSession?.transform.angleDeg ?? 0;
+          applySelectionTransformState({ angleDeg: wrapAngleDeg(cur + 270) });
+        },
+        onTransformCommit: () => commitSelectionTransform(),
+        onTransformCancel: () => cancelSelectionTransform(),
+        onTransformReset: () => resetSelectionTransform(),
+        onSampleColor: () => {
+          if (!sampleHex) return;
+          tool.setPrimaryColor(sampleHex, true);
+          ed.showToast(`Sampled ${sampleHex.toUpperCase()}`);
+        },
+        onUndo: () => skin.undo(),
+        onRedo: () => skin.redo(),
+        onFitView: () => ed.requestFit2d(),
+        onResetPan: () => setPan({ x: 0, y: 0 }),
+        onZoomIn: () => ed.stepZoom2d(1),
+        onZoomOut: () => ed.stepZoom2d(-1),
+        onTogglePanMode: () => ed.setMode2d(ed.mode2d === 'pan' ? 'tool' : 'pan'),
+        onTogglePixelGrid: () => ed.togglePixelGrid2d(),
+        onToggleRegionOutlines: () => ed.toggleRegionOutlines2d(),
+        onToggleRegionLabels: () => ed.toggleRegionLabels2d(),
+        onSetUvRegion: (region) => skin.setActiveUvRegion(region),
+      });
+    });
+  };
+
+  const handle2dToolbarContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    openContextMenuFromEvent(e, 'toolbar-2d', () => {
+      const tool = useToolStore.getState();
+      const ed = useEditorStore.getState();
+      return buildToolbarContextMenu({
+        kind: '2d',
+        toolLabel: TOOL_CAPABILITIES[tool.activeTool2d]?.label ?? 'Tool',
+        mirrorEnabled: tool.mirror.enabled,
+        onOpenToolSettings: () => setSettingsOpen(true),
+        onResetCurrentTool: () => tool.restoreDefaultToolSettings(tool.activeTool2d, '2d'),
+        onSwapColors: () => tool.swapColors(),
+        onToggleMirror: () => tool.toggleMirror(),
+        onResetPaneView: () => ed.requestFit2d(),
+      });
+    });
+  };
+
+  const handle2dToolButtonContextMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    item: Tool2DActionItem,
+  ) => {
+    openContextMenuFromEvent(e, `tool-2d-${item.key}`, () => {
+      const tool = useToolStore.getState();
+      const active = isToolItemActive(item);
+      return buildToolButtonContextMenu({
+        pane: '2d',
+        tool: item.toolId,
+        toolLabel: item.label,
+        shortcut: item.shortcut,
+        isSelected: active,
+        mirror: tool.mirror,
+        presets: tool.brushPresets,
+        activePresetId: tool.activePresetIdByPane['2d'],
+        selection: tool.selection,
+        onSelectTool: () => handleSelect2DTool(item),
+        onOpenSettings: () => {
+          handleSelect2DTool(item);
+          setSettingsOpen(true);
+        },
+        onResetToolSettings: () => tool.restoreDefaultToolSettings(item.toolId, '2d'),
+        onToggleMirror: () => tool.toggleMirror(),
+        onApplyPreset: (presetId) => tool.applyBrushPreset(presetId, '2d'),
+        onSelectAll: () => selectAllCanvas(),
+        onDeselect: () => {
+          if (useToolStore.getState().transformSession) cancelSelectionTransform();
+          useToolStore.getState().setSelection(null);
+        },
+        onToggleTextureFlipH: () =>
+          tool.setTextureFlipH(!tool.settingsByTool.texture.textureFlipH),
+        onToggleTextureFlipV: () =>
+          tool.setTextureFlipV(!tool.settingsByTool.texture.textureFlipV),
+      });
+    });
+  };
+
   return (
     <section
       aria-label="2D Texture Editor"
@@ -1719,6 +2196,7 @@ export const TextureEditor: React.FC = () => {
       {/* Dedicated 2D Texture Tools Bar */}
       <div
         data-toolbar="2d"
+        onContextMenu={handle2dToolbarContextMenu}
         className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2 py-1"
       >
         <div className="flex flex-wrap items-center gap-1">
@@ -1739,6 +2217,7 @@ export const TextureEditor: React.FC = () => {
                           type="button"
                           data-tool-2d={item.key}
                           onClick={() => handleSelect2DTool(item)}
+                          onContextMenu={(e) => handle2dToolButtonContextMenu(e, item)}
                           aria-label={`2D ${item.label} (${item.shortcut})`}
                           aria-pressed={active}
                           className={cn(
@@ -1823,6 +2302,7 @@ export const TextureEditor: React.FC = () => {
       {/* 2D View Controls & Active Texture Map Sub-bar */}
       <div
         data-viewbar="2d"
+        onContextMenu={handle2dToolbarContextMenu}
         className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#262b34] bg-[#13161b] px-2.5 py-1"
       >
         {/* Texture dimensions & Inner/Outer layer target */}
@@ -1859,17 +2339,35 @@ export const TextureEditor: React.FC = () => {
                     tabIndex={0}
                     aria-label={`Editing layer: ${selectedLayer.name}`}
                     className={cn(
-                      'max-w-[96px] truncate border-l border-[#262b34] px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
-                      isolatedLayerId ? 'text-[#fbbf24]' : 'text-[#8f98a6]',
+                      'max-w-[110px] truncate border-l border-[#262b34] px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      isolatedLayerId
+                        ? 'text-[#fbbf24]'
+                        : isMaskActive
+                          ? 'text-[#a3e635]'
+                          : 'text-[#8f98a6]',
                     )}
                   >
-                    {isolatedLayerId ? `Solo: ${selectedLayer.name}` : selectedLayer.name}
+                    {isolatedLayerId
+                      ? `Solo: ${selectedLayer.name}`
+                      : isMaskActive
+                        ? `Mask: ${selectedLayer.name}`
+                        : selectedLayer.name}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
                   <TooltipLabel
-                    label={`Editing Layer: ${selectedLayer.name}`}
-                    description={isolatedLayerId ? 'Isolated mode active' : undefined}
+                    label={
+                      isMaskActive
+                        ? `Editing Mask: ${selectedLayer.name}`
+                        : `Editing Layer: ${selectedLayer.name}`
+                    }
+                    description={
+                      isolatedLayerId
+                        ? 'Isolated mode active'
+                        : isMaskActive
+                          ? 'Paint white to reveal, black/erase to hide'
+                          : undefined
+                    }
                   />
                 </TooltipContent>
               </Tooltip>
@@ -2039,7 +2537,7 @@ export const TextureEditor: React.FC = () => {
         onPointerMove={handleWellPointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={handleCanvasContextMenu}
         className={cn(
           'relative flex flex-1 items-center justify-center overflow-hidden bg-[#121417] select-none',
           mode2d === 'pan' && 'cursor-grab active:cursor-grabbing',
@@ -2047,6 +2545,46 @@ export const TextureEditor: React.FC = () => {
       >
         {/* Contextual Selection & Pixel Transformation Controls (zero canvas layout shift) */}
         <SelectionBar />
+        {isMaskActive && selectedLayer && (
+          <div
+            data-testid="mask-editing-banner"
+            className={cn(
+              'absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-none border border-[#84cc16]/75 bg-[#161c12]/95 px-2.5 py-1 text-[10px] font-medium text-[#bef264] shadow-lg transition-[top] duration-150',
+              selection ? 'top-11' : 'top-2',
+            )}
+          >
+            <span className="max-w-[180px] truncate">Editing Mask: {selectedLayer.name}</span>
+            <button
+              type="button"
+              data-testid="banner-view-mask-btn"
+              onClick={() => toggleMaskVisible(selectedLayer.id)}
+              className={cn(
+                'rounded-none border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider transition-colors',
+                showMaskPreview
+                  ? 'border-[#84cc16] bg-[#84cc16] text-[#0d1206]'
+                  : 'border-[#84cc16]/50 bg-[#1f2918] text-[#e8ecf2] hover:bg-[#2a3820]',
+              )}
+            >
+              View
+            </button>
+            <button
+              type="button"
+              data-testid="banner-invert-mask-btn"
+              onClick={() => toggleMaskInvert(selectedLayer.id)}
+              className="rounded-none border border-[#84cc16]/50 bg-[#1f2918] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[#e8ecf2] transition-colors hover:bg-[#2a3820]"
+            >
+              Invert
+            </button>
+            <button
+              type="button"
+              data-testid="exit-mask-editing-btn"
+              onClick={() => toggleMaskEditing(selectedLayer.id)}
+              className="rounded-none border border-[#84cc16]/60 bg-[#1f2918] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[#e8ecf2] transition-colors hover:bg-[#84cc16] hover:text-[#0d1206]"
+            >
+              Exit
+            </button>
+          </div>
+        )}
         <div
           style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}
           className="relative flex items-center justify-center rounded-none border border-[#2f3641] shadow-lg"

@@ -86,7 +86,7 @@ export function wrapAngleDeg(deg: number): number {
   return Math.round(wrapped * 10) / 10;
 }
 
-function clampSelectionToTexture(
+export function clampSelectionToTexture(
   selection: SelectionRect,
   format: SkinFormat,
 ): { x: number; y: number; w: number; h: number } | null {

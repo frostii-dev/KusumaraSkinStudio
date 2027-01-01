@@ -1,9 +1,14 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ArrowLeftRight } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { ColorPicker } from './ColorPicker';
+import { colorPreviewBus } from '../engine/colorPreviewBus';
+import { parseClipboardHex } from '../engine/floatingPanel';
+import { buildColorSwatchContextMenu } from '../engine/contextMenuBuilders';
 import { useToolStore } from '../stores/toolStore';
+import { useEditorStore } from '../stores/editorStore';
+import { openContextMenuFromEvent } from '../stores/contextMenuStore';
 import type { WorkspacePaneId } from '../types/skin';
 import { cn } from '../lib/utils';
 
@@ -23,11 +28,31 @@ export const PaneColorPickerButton: React.FC<PaneColorPickerButtonProps> = ({
   const [open, setOpen] = React.useState(false);
   const primaryColor = useToolStore((s) => s.primaryColor);
   const secondaryColor = useToolStore((s) => s.secondaryColor);
+  const setPrimaryColor = useToolStore((s) => s.setPrimaryColor);
+  const addPaletteColor = useToolStore((s) => s.addPaletteColor);
   const swapColors = useToolStore((s) => s.swapColors);
+  const showToast = useEditorStore((s) => s.showToast);
+
+  const fgSwatchRef = useRef<HTMLSpanElement>(null);
+  const fgHexRef = useRef<HTMLSpanElement>(null);
+
+  // Reflect transient color-picker drags at 60fps via direct DOM refs (zero React re-renders)
+  useEffect(() => {
+    const applyPreview = (hex: string | null) => {
+      const shown = hex ?? useToolStore.getState().primaryColor;
+      if (fgSwatchRef.current) {
+        fgSwatchRef.current.style.backgroundColor = shown;
+      }
+      if (fgHexRef.current) {
+        fgHexRef.current.textContent = shown;
+      }
+    };
+    return colorPreviewBus.subscribe(applyPreview);
+  }, []);
 
   return (
     <div
-      className="flex items-center gap-1 shrink-0"
+      className="flex shrink-0 items-center gap-1"
       data-pane-color-controls={pane}
     >
       <Popover open={open} onOpenChange={setOpen}>
@@ -39,8 +64,46 @@ export const PaneColorPickerButton: React.FC<PaneColorPickerButtonProps> = ({
                 data-color-picker-trigger={pane}
                 aria-label={`Open ${pane.toUpperCase()} color picker (${primaryColor.toUpperCase()})`}
                 aria-expanded={open}
+                onContextMenu={(e) => {
+                  openContextMenuFromEvent(e, 'color-trigger', () =>
+                    buildColorSwatchContextMenu({
+                      source: 'trigger',
+                      hex: primaryColor,
+                      primaryHex: primaryColor,
+                      onOpenPicker: () => setOpen(true),
+                      onUseForeground: () => setPrimaryColor(primaryColor, false),
+                      onUseBackground: () => {},
+                      onCopyHex: async () => {
+                        const upper = primaryColor.toUpperCase();
+                        try {
+                          await navigator.clipboard.writeText(upper);
+                          showToast(`Copied ${upper}`, 'success');
+                        } catch {
+                          showToast(`HEX: ${upper}`, 'neutral');
+                        }
+                      },
+                      onPasteHex: async () => {
+                        try {
+                          const text = await navigator.clipboard.readText();
+                          const parsed = parseClipboardHex(text);
+                          if (!parsed) {
+                            showToast('Clipboard does not contain a valid HEX color', 'error');
+                            return;
+                          }
+                          setPrimaryColor(parsed, true);
+                          showToast(`Applied ${parsed.toUpperCase()}`, 'success');
+                        } catch {
+                          showToast('Paste unavailable', 'neutral');
+                        }
+                      },
+                      onAddCurrentToPalette: () => addPaletteColor(primaryColor),
+                      onSwapColors: swapColors,
+                      onResetDefaultColor: () => setPrimaryColor('#84cc16', true),
+                    }),
+                  );
+                }}
                 className={cn(
-                  'flex h-6 items-center gap-1.5 rounded-none border px-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                  'flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-none border px-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   open
                     ? 'border-[#84cc16]/80 bg-[#1c2418] shadow-[inset_0_-2px_0_0_#84cc16]'
                     : 'border-[#2b303a] bg-[#121417] hover:border-[#3e4654] hover:bg-[#1a1e24]',
@@ -52,12 +115,16 @@ export const PaneColorPickerButton: React.FC<PaneColorPickerButtonProps> = ({
                     style={{ backgroundColor: secondaryColor }}
                   />
                   <span
+                    ref={fgSwatchRef}
                     className="absolute left-0 top-0 h-2.5 w-2.5 rounded-none border border-[#e8ecf2]/85 shadow-sm"
                     style={{ backgroundColor: primaryColor }}
                   />
                 </span>
                 {!compact && (
-                  <span className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#c5ccd7]">
+                  <span
+                    ref={fgHexRef}
+                    className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#c5ccd7]"
+                  >
                     {primaryColor}
                   </span>
                 )}

@@ -1,4 +1,5 @@
 import type {
+  AdjustmentLayerMeta,
   LayerBlendMode,
   PixelChange,
   SkinFormat,
@@ -12,6 +13,9 @@ import {
   getSkinHeight,
   splitImportedSkinPixels,
 } from './SkinTexture';
+import { applyAdjustmentLayerToBuffer, sampleMaskValue } from './adjustmentCompositor';
+
+export type LayerMaskMap = Map<string, Uint8Array | Uint8ClampedArray>;
 
 export interface BlendModeOption {
   id: LayerBlendMode;
@@ -135,16 +139,50 @@ export function blendPixelInto(
 
 /**
  * Composites a full ordered layer stack (index 0 = bottom, last index = top)
- * into a single RGBA buffer. Respects visibility, opacity, blend modes, and
- * optional Isolated Layer Mode (`isolatedLayerId`).
+ * into a single RGBA buffer. Respects visibility, opacity, blend modes,
+ * non-destructive adjustment layers with editable masks, and optional
+ * Isolated Layer Mode (`isolatedLayerId`).
+ *
+ * Accepts either the legacy `(layers, buffers, format, isolated, target)`
+ * or the mask-aware `(layers, buffers, masks, format, isolated, target)` signature.
  */
 export function compositeLayerStack(
   layers: SkinLayer[],
   buffers: Map<string, Uint8ClampedArray>,
+  masks: LayerMaskMap,
   format: SkinFormat,
-  isolatedLayerId: string | null = null,
+  isolatedLayerId?: string | null,
   targetBuffer?: Uint8ClampedArray,
+): Uint8ClampedArray;
+export function compositeLayerStack(
+  layers: SkinLayer[],
+  buffers: Map<string, Uint8ClampedArray>,
+  format: SkinFormat,
+  isolatedLayerId?: string | null,
+  targetBuffer?: Uint8ClampedArray,
+): Uint8ClampedArray;
+export function compositeLayerStack(
+  layers: SkinLayer[],
+  buffers: Map<string, Uint8ClampedArray>,
+  masksOrFormat: LayerMaskMap | SkinFormat,
+  formatOrIsolated: SkinFormat | string | null = null,
+  isolatedOrTarget: string | null | Uint8ClampedArray = null,
+  maybeTarget?: Uint8ClampedArray,
 ): Uint8ClampedArray {
+  const hasMasks = masksOrFormat instanceof Map;
+  const masks: LayerMaskMap | undefined = hasMasks ? masksOrFormat : undefined;
+  const format: SkinFormat = hasMasks
+    ? (formatOrIsolated as SkinFormat)
+    : (masksOrFormat as SkinFormat);
+  const isolated: string | null = hasMasks
+    ? ((isolatedOrTarget as string | null) ?? null)
+    : ((formatOrIsolated as string | null) ?? null);
+  const targetBuffer: Uint8ClampedArray | undefined = hasMasks
+    ? maybeTarget
+    : isolatedOrTarget instanceof Uint8ClampedArray
+      ? isolatedOrTarget
+      : undefined;
+
   const height = getSkinHeight(format);
   const expectedLen = SKIN_WIDTH * height * 4;
   const out =
@@ -153,13 +191,76 @@ export function compositeLayerStack(
       : createEmptyLayerBuffer(format);
   out.fill(0);
 
-  if (isolatedLayerId) {
-    const isolated = layers.find((l) => l.id === isolatedLayerId);
-    const buf = isolated ? buffers.get(isolated.id) : undefined;
-    if (isolated && buf) {
-      // Isolated mode shows the layer verbatim (with its own opacity applied against transparent)
-      const opacity = clamp01(isolated.opacity);
-      if (opacity >= 1) {
+  const totalPixels = SKIN_WIDTH * height;
+
+  if (isolated) {
+    const isolatedIdx = layers.findIndex((l) => l.id === isolated);
+    const isolatedLayer = isolatedIdx >= 0 ? layers[isolatedIdx] : undefined;
+    if (!isolatedLayer) return out;
+
+    if (isolatedLayer.type === 'adjustment' && isolatedLayer.adjustmentType) {
+      // Preview an isolated adjustment layer over the visible stack directly beneath it
+      for (let li = 0; li < isolatedIdx; li++) {
+        const below = layers[li];
+        if (!below.visible || below.opacity <= 0) continue;
+        if (below.type === 'adjustment' && below.adjustmentType) {
+          applyAdjustmentLayerToBuffer(
+            out,
+            below as AdjustmentLayerMeta,
+            masks?.get(below.id),
+            format,
+          );
+          continue;
+        }
+        const src = buffers.get(below.id);
+        if (!src) continue;
+        const len = Math.min(src.length, expectedLen);
+        const opacity = clamp01(below.opacity);
+        const belowMask = below.maskEnabled !== false ? masks?.get(below.id) : undefined;
+        const belowInv = Boolean(below.maskInverted);
+        if (belowMask) {
+          for (let offset = 0, p = 0; offset < len; offset += 4, p++) {
+            if (src[offset + 3] === 0) continue;
+            let mv = sampleMaskValue(belowMask, p, totalPixels);
+            if (belowInv) mv = 255 - mv;
+            if (mv === 0) continue;
+            blendPixelInto(out, src, offset, opacity * (mv / 255), below.blendMode);
+          }
+        } else {
+          for (let offset = 0; offset < len; offset += 4) {
+            if (src[offset + 3] === 0) continue;
+            blendPixelInto(out, src, offset, opacity, below.blendMode);
+          }
+        }
+      }
+      applyAdjustmentLayerToBuffer(
+        out,
+        { ...(isolatedLayer as AdjustmentLayerMeta), visible: true },
+        masks?.get(isolatedLayer.id),
+        format,
+      );
+      return out;
+    }
+
+    const buf = buffers.get(isolatedLayer.id);
+    if (buf) {
+      const opacity = clamp01(isolatedLayer.opacity);
+      const isoMask =
+        isolatedLayer.maskEnabled !== false ? masks?.get(isolatedLayer.id) : undefined;
+      const isoInv = Boolean(isolatedLayer.maskInverted);
+      if (isoMask) {
+        for (let i = 0, p = 0; i < expectedLen; i += 4, p++) {
+          const a = buf[i + 3];
+          if (a === 0) continue;
+          let mv = sampleMaskValue(isoMask, p, totalPixels);
+          if (isoInv) mv = 255 - mv;
+          if (mv === 0) continue;
+          out[i] = buf[i];
+          out[i + 1] = buf[i + 1];
+          out[i + 2] = buf[i + 2];
+          out[i + 3] = Math.round(a * opacity * (mv / 255));
+        }
+      } else if (opacity >= 1) {
         out.set(buf.subarray(0, expectedLen));
       } else if (opacity > 0) {
         for (let i = 0; i < expectedLen; i += 4) {
@@ -178,15 +279,38 @@ export function compositeLayerStack(
   for (let li = 0; li < layers.length; li++) {
     const layer = layers[li];
     if (!layer.visible || layer.opacity <= 0) continue;
+
+    if (layer.type === 'adjustment' && layer.adjustmentType) {
+      applyAdjustmentLayerToBuffer(
+        out,
+        layer as AdjustmentLayerMeta,
+        masks?.get(layer.id),
+        format,
+      );
+      continue;
+    }
+
     const src = buffers.get(layer.id);
     if (!src) continue;
     const len = Math.min(src.length, expectedLen);
     const opacity = clamp01(layer.opacity);
     const mode = layer.blendMode;
+    const layerMask = layer.maskEnabled !== false ? masks?.get(layer.id) : undefined;
+    const maskInverted = Boolean(layer.maskInverted);
 
-    for (let offset = 0; offset < len; offset += 4) {
-      if (src[offset + 3] === 0) continue;
-      blendPixelInto(out, src, offset, opacity, mode);
+    if (layerMask) {
+      for (let offset = 0, p = 0; offset < len; offset += 4, p++) {
+        if (src[offset + 3] === 0) continue;
+        let mv = sampleMaskValue(layerMask, p, totalPixels);
+        if (maskInverted) mv = 255 - mv;
+        if (mv === 0) continue;
+        blendPixelInto(out, src, offset, opacity * (mv / 255), mode);
+      }
+    } else {
+      for (let offset = 0; offset < len; offset += 4) {
+        if (src[offset + 3] === 0) continue;
+        blendPixelInto(out, src, offset, opacity, mode);
+      }
     }
   }
 
@@ -195,7 +319,8 @@ export function compositeLayerStack(
 
 /**
  * Merges `topLayer` directly onto `bottomLayer`, producing a new independent RGBA buffer.
- * Preserves bottom layer's effective opacity and blend semantics when flattened together.
+ * Preserves bottom layer's effective opacity and blend semantics when flattened together,
+ * and applies adjustment layers with optional masks when merging downward.
  */
 export function mergeTwoLayers(
   bottomLayer: SkinLayer,
@@ -203,16 +328,16 @@ export function mergeTwoLayers(
   topLayer: SkinLayer,
   topBuf: Uint8ClampedArray,
   format: SkinFormat,
+  masks?: LayerMaskMap,
 ): Uint8ClampedArray {
-  return compositeLayerStack(
-    [bottomLayer, topLayer],
-    new Map([
-      [bottomLayer.id, bottomBuf],
-      [topLayer.id, topBuf],
-    ]),
-    format,
-    null,
-  );
+  const buffers = new Map<string, Uint8ClampedArray>([
+    [bottomLayer.id, bottomBuf],
+    [topLayer.id, topBuf],
+  ]);
+  if (masks) {
+    return compositeLayerStack([bottomLayer, topLayer], buffers, masks, format, null);
+  }
+  return compositeLayerStack([bottomLayer, topLayer], buffers, format, null);
 }
 
 /**
@@ -273,9 +398,34 @@ export class LayerCompositeCache {
     revision: number,
     layers: SkinLayer[],
     buffers: Map<string, Uint8ClampedArray>,
+    masks: LayerMaskMap,
     format: SkinFormat,
     isolatedLayerId: string | null,
+  ): Uint8ClampedArray;
+  public getComposite(
+    revision: number,
+    layers: SkinLayer[],
+    buffers: Map<string, Uint8ClampedArray>,
+    format: SkinFormat,
+    isolatedLayerId: string | null,
+  ): Uint8ClampedArray;
+  public getComposite(
+    revision: number,
+    layers: SkinLayer[],
+    buffers: Map<string, Uint8ClampedArray>,
+    masksOrFormat: LayerMaskMap | SkinFormat,
+    formatOrIsolated: SkinFormat | string | null,
+    maybeIsolated?: string | null,
   ): Uint8ClampedArray {
+    const hasMasks = masksOrFormat instanceof Map;
+    const masks = hasMasks ? masksOrFormat : undefined;
+    const format: SkinFormat = hasMasks
+      ? (formatOrIsolated as SkinFormat)
+      : (masksOrFormat as SkinFormat);
+    const isolatedLayerId: string | null = hasMasks
+      ? (maybeIsolated ?? null)
+      : ((formatOrIsolated as string | null) ?? null);
+
     if (
       this.compositeBuffer &&
       this.cachedRevision === revision &&
@@ -287,13 +437,22 @@ export class LayerCompositeCache {
     }
 
     this.compositeMisses += 1;
-    const nextBuf = compositeLayerStack(
-      layers,
-      buffers,
-      format,
-      isolatedLayerId,
-      this.compositeBuffer ?? undefined,
-    );
+    const nextBuf = masks
+      ? compositeLayerStack(
+          layers,
+          buffers,
+          masks,
+          format,
+          isolatedLayerId,
+          this.compositeBuffer ?? undefined,
+        )
+      : compositeLayerStack(
+          layers,
+          buffers,
+          format,
+          isolatedLayerId,
+          this.compositeBuffer ?? undefined,
+        );
     this.compositeBuffer = nextBuf;
     this.cachedRevision = revision;
     this.cachedFormat = format;
@@ -305,11 +464,46 @@ export class LayerCompositeCache {
     revision: number,
     layers: SkinLayer[],
     buffers: Map<string, Uint8ClampedArray>,
+    masks: LayerMaskMap,
     format: SkinFormat,
     model: SkinModelType,
     isolatedLayerId: string | null,
     uvRects: UVRect[],
+  ): { base: Uint8ClampedArray; outer: Uint8ClampedArray };
+  public getSplitFor3D(
+    revision: number,
+    layers: SkinLayer[],
+    buffers: Map<string, Uint8ClampedArray>,
+    format: SkinFormat,
+    model: SkinModelType,
+    isolatedLayerId: string | null,
+    uvRects: UVRect[],
+  ): { base: Uint8ClampedArray; outer: Uint8ClampedArray };
+  public getSplitFor3D(
+    revision: number,
+    layers: SkinLayer[],
+    buffers: Map<string, Uint8ClampedArray>,
+    masksOrFormat: LayerMaskMap | SkinFormat,
+    formatOrModel: SkinFormat | SkinModelType,
+    modelOrIsolated: SkinModelType | string | null,
+    isolatedOrRects: string | null | UVRect[],
+    maybeRects?: UVRect[],
   ): { base: Uint8ClampedArray; outer: Uint8ClampedArray } {
+    const hasMasks = masksOrFormat instanceof Map;
+    const masks = hasMasks ? masksOrFormat : undefined;
+    const format: SkinFormat = hasMasks
+      ? (formatOrModel as SkinFormat)
+      : (masksOrFormat as SkinFormat);
+    const model: SkinModelType = hasMasks
+      ? (modelOrIsolated as SkinModelType)
+      : (formatOrModel as SkinModelType);
+    const isolatedLayerId: string | null = hasMasks
+      ? (isolatedOrRects as string | null)
+      : (modelOrIsolated as string | null);
+    const uvRects: UVRect[] = hasMasks
+      ? (maybeRects as UVRect[])
+      : (isolatedOrRects as UVRect[]);
+
     if (
       this.splitBuffers &&
       this.cachedSplitRevision === revision &&
@@ -320,7 +514,9 @@ export class LayerCompositeCache {
       return this.splitBuffers;
     }
 
-    const comp = this.getComposite(revision, layers, buffers, format, isolatedLayerId);
+    const comp = masks
+      ? this.getComposite(revision, layers, buffers, masks, format, isolatedLayerId)
+      : this.getComposite(revision, layers, buffers, format, isolatedLayerId);
     const split = splitImportedSkinPixels(comp, format, model, uvRects);
     this.splitBuffers = split;
     this.cachedSplitRevision = revision;
@@ -358,7 +554,7 @@ export function hasVisiblePixels(buffer: Uint8ClampedArray): boolean {
 }
 
 /**
- * Creates a clean copy of a SkinLayer descriptor.
+ * Creates a clean deep copy of a SkinLayer descriptor, including adjustment metadata.
  */
 export function cloneSkinLayerMeta(layer: SkinLayer): SkinLayer {
   return {
@@ -370,5 +566,23 @@ export function cloneSkinLayerMeta(layer: SkinLayer): SkinLayer {
     locked: layer.locked,
     ...(layer.isBase ? { isBase: true } : {}),
     ...(layer.isModified ? { isModified: true } : {}),
+    ...(layer.type ? { type: layer.type } : {}),
+    ...(layer.adjustmentType ? { adjustmentType: layer.adjustmentType } : {}),
+    ...(layer.recolor ? { recolor: { ...layer.recolor } } : {}),
+    ...(layer.curves
+      ? {
+          curves: {
+            channel: layer.curves.channel,
+            pointsRgb: layer.curves.pointsRgb.map((p) => ({ ...p })),
+            pointsR: layer.curves.pointsR.map((p) => ({ ...p })),
+            pointsG: layer.curves.pointsG.map((p) => ({ ...p })),
+            pointsB: layer.curves.pointsB.map((p) => ({ ...p })),
+          },
+        }
+      : {}),
+    ...(layer.hsv ? { hsv: { ...layer.hsv } } : {}),
+    ...(layer.maskEnabled !== undefined ? { maskEnabled: layer.maskEnabled } : {}),
+    ...(layer.maskVisible !== undefined ? { maskVisible: layer.maskVisible } : {}),
+    ...(layer.maskInverted !== undefined ? { maskInverted: layer.maskInverted } : {}),
   };
 }

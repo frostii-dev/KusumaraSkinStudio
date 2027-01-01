@@ -34,11 +34,14 @@ import { countVisibleParts } from '../engine/partVisibility';
 import { DEFAULT_POSE_ID } from '../engine/poses';
 import {
   checkSelectedLayerEditable,
+  getActivePaintTarget,
   getCompositeBuffer,
   getSplitCompositeBuffers,
   layerBuffers,
+  layerMasks,
   useSkinStore,
 } from '../stores/skinStore';
+import { colorPreviewBus } from '../engine/colorPreviewBus';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/skin';
@@ -51,6 +54,13 @@ import { BrushSettingsPanel } from './BrushSettingsPanel';
 import { PoseSelector } from './PoseSelector';
 import { PartsVisibilityPanel } from './PartsVisibilityPanel';
 import { ViewSettingsPanel } from './ViewSettingsPanel';
+import {
+  buildToolbarContextMenu,
+  buildToolButtonContextMenu,
+  buildViewport3dContextMenu,
+} from '../engine/contextMenuBuilders';
+import { isRightDragExceeded } from '../engine/contextMenuRegistry';
+import { openContextMenuFromEvent, useContextMenuStore } from '../stores/contextMenuStore';
 import {
   hoverSyncBus,
   normalizeOpaqueHex,
@@ -102,7 +112,7 @@ function getCursorOptions(): HoverCursorOptions {
   const size = cap?.hasSize ? settings.brushSize : 1;
   return {
     brushSize: size,
-    colorHex: normalizeOpaqueHex(toolState.primaryColor),
+    colorHex: normalizeOpaqueHex(colorPreviewBus.getCurrent() ?? toolState.primaryColor),
     toolMode,
     tool,
   };
@@ -193,28 +203,41 @@ export const SkinViewport: React.FC = () => {
   const lastPointerPosRef = useRef<{ x: number; y: number; altKey: boolean } | null>(null);
   const strokeSessionRef = useRef<BrushStrokeSession | null>(null);
   const strokeLayerIdRef = useRef<string>('');
+  const strokeIsMaskRef = useRef<boolean>(false);
   const strokeToolRef = useRef<ToolId>('pencil');
-  const rightClickRef = useRef<{ x: number; y: number; active: boolean }>({
+  const rightClickRef = useRef<{
+    x: number;
+    y: number;
+    active: boolean;
+    dragged: boolean;
+  }>({
     x: 0,
     y: 0,
     active: false,
+    dragged: false,
   });
+  const rightDragTimerRef = useRef<number | null>(null);
 
   const model = useSkinStore((s) => s.model);
   const format = useSkinStore((s) => s.format);
   const activeUvRegion = useSkinStore((s) => s.activeUvRegion);
   const selectedLayerId = useSkinStore((s) => s.selectedLayerId);
   const isolatedLayerId = useSkinStore((s) => s.isolatedLayerId);
+  const activeMaskLayerId = useSkinStore((s) => s.activeMaskLayerId);
   const layers = useSkinStore((s) => s.layers);
   const textureVersion = useSkinStore((s) => s.textureVersion);
   const setModel = useSkinStore((s) => s.setModel);
   const setActiveUvRegion = useSkinStore((s) => s.setActiveUvRegion);
 
   const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
+  const isMaskActive = Boolean(
+    selectedLayer &&
+      activeMaskLayerId === selectedLayer.id &&
+      layerMasks.has(selectedLayer.id),
+  );
 
   const activeTool3d = useToolStore((s) => s.activeTool3d);
   const toolSettings3d = useToolStore((s) => s.settingsByTool[s.activeTool3d]);
-  const primaryColor = useToolStore((s) => s.primaryColor);
   const cloneSource = useToolStore((s) => s.cloneSource);
   const clonePickingPane = useToolStore((s) => s.clonePickingPane);
   const setTool3d = useToolStore((s) => s.setTool3d);
@@ -425,7 +448,6 @@ export const SkinViewport: React.FC = () => {
     publish3dHover(renderer.getDomElement(), pick, opts);
   }, [
     activeTool3d,
-    primaryColor,
     toolSettings3d.brushSize,
     activeUvRegion,
     selectedLayerId,
@@ -433,6 +455,34 @@ export const SkinViewport: React.FC = () => {
     partVisibility,
     viewport.interactionMode,
   ]);
+
+  // Refresh 3D hover marker color imperatively without re-rendering SkinViewport
+  useEffect(() => {
+    const syncColor = () => {
+      const renderer = rendererRef.current;
+      const last = lastPointerPosRef.current;
+      if (!renderer || !last || paintingRef.current) return;
+      const opts = getCursorOptions();
+      if (last.altKey && opts.tool !== 'clone') {
+        opts.toolMode = 'eyedropper';
+        opts.tool = 'eyedropper';
+      }
+      const mode = useEditorStore.getState().viewport.interactionMode;
+      const preferActive = mode === 'paint' && opts.toolMode !== 'eyedropper';
+      const pick = renderer.updateHoverCursor(last.x, last.y, opts, preferActive);
+      publish3dHover(renderer.getDomElement(), pick, opts);
+    };
+    const unsubPreview = colorPreviewBus.subscribe(syncColor);
+    const unsubStore = useToolStore.subscribe((state, prevState) => {
+      if (state.primaryColor !== prevState.primaryColor) {
+        syncColor();
+      }
+    });
+    return () => {
+      unsubPreview();
+      unsubStore();
+    };
+  }, []);
 
   // Camera view preset triggers
   useEffect(() => {
@@ -553,9 +603,10 @@ export const SkinViewport: React.FC = () => {
         if (changes.length > 0) {
           const cap = TOOL_CAPABILITIES[strokeToolRef.current];
           skinState.commitHistory(
-            `3D ${cap?.label ?? 'Paint'}`,
+            `3D ${strokeIsMaskRef.current ? 'Mask ' : ''}${cap?.label ?? 'Paint'}`,
             strokeLayerIdRef.current,
             changes,
+            strokeIsMaskRef.current,
           );
           skinState.bumpTexture();
           if (
@@ -581,7 +632,16 @@ export const SkinViewport: React.FC = () => {
       editorState.setActivePane('3d');
 
       if (e.button === 2) {
-        rightClickRef.current = { x: e.clientX, y: e.clientY, active: true };
+        if (rightDragTimerRef.current !== null) {
+          window.clearTimeout(rightDragTimerRef.current);
+          rightDragTimerRef.current = null;
+        }
+        rightClickRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          active: true,
+          dragged: false,
+        };
         return;
       }
 
@@ -638,8 +698,9 @@ export const SkinViewport: React.FC = () => {
         return;
       }
 
-      const activeBuf = layerBuffers.get(skinState.selectedLayerId);
-      if (!activeBuf) return;
+      const paintTarget = getActivePaintTarget();
+      if (!paintTarget) return;
+      const activeBuf = paintTarget.buffer;
 
       const hit = renderer.pickPixel(e.clientX, e.clientY, true);
       if (!hit) {
@@ -662,7 +723,8 @@ export const SkinViewport: React.FC = () => {
 
       paintingRef.current = true;
       activePointerIdRef.current = e.pointerId;
-      strokeLayerIdRef.current = skinState.selectedLayerId;
+      strokeLayerIdRef.current = paintTarget.layerId;
+      strokeIsMaskRef.current = paintTarget.isMask;
       strokeToolRef.current = activeTool;
       lastHitRef.current = null;
 
@@ -705,12 +767,13 @@ export const SkinViewport: React.FC = () => {
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY, altKey: e.altKey };
 
       if (rightClickRef.current.active) {
-        const dist = Math.hypot(
-          e.clientX - rightClickRef.current.x,
-          e.clientY - rightClickRef.current.y,
-        );
-        if (dist > 4) {
+        if (isRightDragExceeded(rightClickRef.current.x, rightClickRef.current.y, e.clientX, e.clientY, 4)) {
           rightClickRef.current.active = false;
+          rightClickRef.current.dragged = true;
+          const cm = useContextMenuStore.getState();
+          if (cm.session?.source === 'viewport-3d') {
+            cm.closeContextMenu();
+          }
         }
       }
 
@@ -754,9 +817,14 @@ export const SkinViewport: React.FC = () => {
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (e.button === 2 && rightClickRef.current.active) {
+      if (e.button === 2) {
         rightClickRef.current.active = false;
-        sampleEyedropperAt(e.clientX, e.clientY);
+        if (rightClickRef.current.dragged) {
+          rightDragTimerRef.current = window.setTimeout(() => {
+            rightClickRef.current.dragged = false;
+            rightDragTimerRef.current = null;
+          }, 120);
+        }
         return;
       }
       rightClickRef.current.active = false;
@@ -771,6 +839,7 @@ export const SkinViewport: React.FC = () => {
         return;
       }
       rightClickRef.current.active = false;
+      rightClickRef.current.dragged = false;
       lastHitRef.current = null;
       finishStroke();
     };
@@ -783,7 +852,6 @@ export const SkinViewport: React.FC = () => {
 
     const onPointerLeave = () => {
       lastPointerPosRef.current = null;
-      rightClickRef.current.active = false;
       hoverSyncBus.clearFromSource('3d');
       const snap = hoverSyncBus.getSnapshot();
       if (!snap || snap.source !== '2d') {
@@ -796,8 +864,37 @@ export const SkinViewport: React.FC = () => {
       }
     };
 
+    const onWindowRightMove = (e: PointerEvent) => {
+      if (!rightClickRef.current.active) return;
+      if (isRightDragExceeded(rightClickRef.current.x, rightClickRef.current.y, e.clientX, e.clientY, 4)) {
+        rightClickRef.current.active = false;
+        rightClickRef.current.dragged = true;
+        const cm = useContextMenuStore.getState();
+        if (cm.session?.source === 'viewport-3d') {
+          cm.closeContextMenu();
+        }
+      }
+    };
+
+    const onWindowRightUp = (e: PointerEvent) => {
+      if (!rightClickRef.current.active && !rightClickRef.current.dragged) return;
+      if (e.button === 2 || (e.buttons & 2) === 0) {
+        rightClickRef.current.active = false;
+        if (rightClickRef.current.dragged) {
+          if (rightDragTimerRef.current !== null) {
+            window.clearTimeout(rightDragTimerRef.current);
+          }
+          rightDragTimerRef.current = window.setTimeout(() => {
+            rightClickRef.current.dragged = false;
+            rightDragTimerRef.current = null;
+          }, 120);
+        }
+      }
+    };
+
     const onWindowBlur = () => {
       rightClickRef.current.active = false;
+      rightClickRef.current.dragged = false;
       lastHitRef.current = null;
       hoverSyncBus.clearAll();
       rendererRef.current?.hideHoverMarker();
@@ -813,6 +910,9 @@ export const SkinViewport: React.FC = () => {
     el.addEventListener('pointercancel', onPointerCancel);
     el.addEventListener('lostpointercapture', onLostPointerCapture);
     el.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('pointermove', onWindowRightMove, true);
+    window.addEventListener('pointerup', onWindowRightUp, true);
+    window.addEventListener('pointercancel', onWindowRightUp, true);
     window.addEventListener('blur', onWindowBlur);
 
     return () => {
@@ -822,7 +922,14 @@ export const SkinViewport: React.FC = () => {
       el.removeEventListener('pointercancel', onPointerCancel);
       el.removeEventListener('lostpointercapture', onLostPointerCapture);
       el.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('pointermove', onWindowRightMove, true);
+      window.removeEventListener('pointerup', onWindowRightUp, true);
+      window.removeEventListener('pointercancel', onWindowRightUp, true);
       window.removeEventListener('blur', onWindowBlur);
+      if (rightDragTimerRef.current !== null) {
+        window.clearTimeout(rightDragTimerRef.current);
+        rightDragTimerRef.current = null;
+      }
       finishStroke();
     };
   }, []);
@@ -831,6 +938,116 @@ export const SkinViewport: React.FC = () => {
     setActivePane('3d');
     setTool3d(toolId);
     setInteractionMode('paint');
+  };
+
+  const handle3dViewportContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const wasDragged = rightClickRef.current.dragged;
+    if (wasDragged) {
+      rightClickRef.current.active = false;
+      rightClickRef.current.dragged = false;
+      return;
+    }
+    if (paintingRef.current) return;
+
+    const hit = rendererRef.current?.pickPixel(e.clientX, e.clientY, false) ?? null;
+    const sample = hit
+      ? getPixel(getCompositeBuffer(), useSkinStore.getState().format, hit.x, hit.y)
+      : null;
+    const sampleHex = sample && sample.a > 0 ? rgbToHex(sample.r, sample.g, sample.b) : null;
+
+    openContextMenuFromEvent(e, 'viewport-3d', () => {
+      const skin = useSkinStore.getState();
+      const ed = useEditorStore.getState();
+      const tool = useToolStore.getState();
+      return buildViewport3dContextMenu({
+        model: skin.model,
+        activeUvRegion: skin.activeUvRegion,
+        showPixelGrid3d: ed.viewport.showPixelGrid3d,
+        showGroundGrid: ed.viewport.showGrid,
+        lightingPreset: ed.lighting.preset,
+        backgroundPreset: ed.viewport.backgroundPreset,
+        turntable: ed.turntable,
+        animationMode: ed.animationMode,
+        animationPlaying: ed.animationPlaying,
+        partVisibility: ed.partVisibility,
+        sampleHex,
+        onResetCamera: () => ed.requestCameraView('default'),
+        onFitCharacter: () => ed.requestCameraView('fit'),
+        onResetViewAll: () => {
+          ed.setPose(DEFAULT_POSE_ID);
+          ed.requestCameraView('default');
+        },
+        onCameraPreset: (preset) => ed.requestCameraView(preset),
+        onTogglePixelGrid3d: () =>
+          ed.updateViewport({ showPixelGrid3d: !ed.viewport.showPixelGrid3d }),
+        onToggleGroundGrid: () => ed.updateViewport({ showGrid: !ed.viewport.showGrid }),
+        onSetLightingPreset: (preset) => ed.setLightingPreset(preset),
+        onSetBackgroundPreset: (preset) => ed.setBackgroundPreset(preset),
+        onSetModel: (m) => skin.setModel(m),
+        onSetUvRegion: (region) => skin.setActiveUvRegion(region),
+        onToggleTurntable: () => ed.toggleTurntable(),
+        onSetAnimationMode: (mode) => ed.setAnimationMode(mode),
+        onToggleAnimationPlaying: () => ed.toggleAnimationPlaying(),
+        onTogglePartVisibility: (part) => ed.togglePartVisibility(part),
+        onShowAllParts: () => ed.showAllParts(),
+        onHideAllParts: () => ed.hideAllParts(),
+        onSampleColor: () => {
+          if (!sampleHex) return;
+          tool.setPrimaryColor(sampleHex, true);
+          ed.showToast(`Sampled ${sampleHex.toUpperCase()}`);
+        },
+      });
+    });
+  };
+
+  const handle3dToolbarContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    openContextMenuFromEvent(e, 'toolbar-3d', () => {
+      const tool = useToolStore.getState();
+      const ed = useEditorStore.getState();
+      return buildToolbarContextMenu({
+        kind: '3d',
+        toolLabel: TOOL_CAPABILITIES[tool.activeTool3d]?.label ?? 'Tool',
+        mirrorEnabled: tool.mirror.enabled,
+        onOpenToolSettings: () => setSettingsOpen(true),
+        onResetCurrentTool: () => tool.restoreDefaultToolSettings(tool.activeTool3d, '3d'),
+        onSwapColors: () => tool.swapColors(),
+        onToggleMirror: () => tool.toggleMirror(),
+        onResetPaneView: () => ed.requestCameraView('default'),
+      });
+    });
+  };
+
+  const handle3dToolButtonContextMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    meta: Tool3DMeta,
+  ) => {
+    openContextMenuFromEvent(e, `tool-3d-${meta.id}`, () => {
+      const tool = useToolStore.getState();
+      const ed = useEditorStore.getState();
+      return buildToolButtonContextMenu({
+        pane: '3d',
+        tool: meta.id,
+        toolLabel: meta.label,
+        shortcut: meta.shortcut,
+        isSelected: tool.activeTool3d === meta.id,
+        mirror: tool.mirror,
+        presets: tool.brushPresets,
+        activePresetId: tool.activePresetIdByPane['3d'],
+        selection: tool.selection,
+        onSelectTool: () => handleSelect3DTool(meta.id),
+        onOpenSettings: () => {
+          handleSelect3DTool(meta.id);
+          setSettingsOpen(true);
+        },
+        onResetToolSettings: () => tool.restoreDefaultToolSettings(meta.id, '3d'),
+        onToggleMirror: () => tool.toggleMirror(),
+        onApplyPreset: (presetId) => tool.applyBrushPreset(presetId, '3d'),
+        onResetCamera: () => ed.requestCameraView('default'),
+      });
+    });
   };
 
   return (
@@ -845,6 +1062,7 @@ export const SkinViewport: React.FC = () => {
       {/* Dedicated 3D Top Toolbar */}
       <div
         data-toolbar="3d"
+        onContextMenu={handle3dToolbarContextMenu}
         className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         {/* Navigation & Paint Mode */}
@@ -902,6 +1120,7 @@ export const SkinViewport: React.FC = () => {
                       type="button"
                       data-tool-3d={toolId}
                       onClick={() => handleSelect3DTool(toolId)}
+                      onContextMenu={(e) => handle3dToolButtonContextMenu(e, meta)}
                       aria-label={`3D ${meta.label} (${meta.shortcut})`}
                       aria-pressed={isSelected}
                       className={cn(
@@ -990,6 +1209,7 @@ export const SkinViewport: React.FC = () => {
         <div
           ref={mountRef}
           data-testid="skin-3d-canvas"
+          onContextMenu={handle3dViewportContextMenu}
           className={cn(
             'absolute inset-0 h-full w-full',
             viewport.interactionMode === 'paint'
@@ -1006,6 +1226,7 @@ export const SkinViewport: React.FC = () => {
         data-dock="3d"
         data-pose={viewport.pose}
         data-animation-mode={animationMode}
+        onContextMenu={handle3dToolbarContextMenu}
         className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         {/* Character Controls: Model, Pose, Layers, Body Parts */}
@@ -1220,17 +1441,35 @@ export const SkinViewport: React.FC = () => {
                     tabIndex={0}
                     aria-label={`Active layer: ${selectedLayer.name}`}
                     className={cn(
-                      'max-w-[90px] truncate px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
-                      isolatedLayerId ? 'text-[#fbbf24]' : 'text-[#8f98a6]',
+                      'max-w-[110px] truncate px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      isolatedLayerId
+                        ? 'text-[#fbbf24]'
+                        : isMaskActive
+                          ? 'text-[#a3e635]'
+                          : 'text-[#8f98a6]',
                     )}
                   >
-                    {isolatedLayerId ? `Solo: ${selectedLayer.name}` : selectedLayer.name}
+                    {isolatedLayerId
+                      ? `Solo: ${selectedLayer.name}`
+                      : isMaskActive
+                        ? `Mask: ${selectedLayer.name}`
+                        : selectedLayer.name}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="top">
                   <TooltipLabel
-                    label={`Active Layer: ${selectedLayer.name}`}
-                    description={isolatedLayerId ? 'Isolated mode active' : undefined}
+                    label={
+                      isMaskActive
+                        ? `Editing Mask: ${selectedLayer.name}`
+                        : `Active Layer: ${selectedLayer.name}`
+                    }
+                    description={
+                      isolatedLayerId
+                        ? 'Isolated mode active'
+                        : isMaskActive
+                          ? 'Paint white to reveal, black/erase to hide'
+                          : undefined
+                    }
                   />
                 </TooltipContent>
               </Tooltip>

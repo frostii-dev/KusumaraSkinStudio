@@ -12,6 +12,8 @@ import { RecentProjectsDialog } from './components/RecentProjectsDialog';
 import { ColorAdjustDialog } from './components/ColorAdjustDialog';
 import { RecoveryDialog } from './components/RecoveryDialog';
 import { TooltipProvider } from './components/ui/tooltip';
+import { StudioContextMenu } from './components/StudioContextMenu';
+import { shouldAllowNativeContextMenu } from './engine/contextMenuRegistry';
 import {
   triggerKsspDownload,
   type ProjectEditorSettings,
@@ -333,7 +335,15 @@ export default function App() {
 
   return (
     <TooltipProvider delayDuration={350}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#121417] text-[#e8ecf2]">
+      <div
+        data-testid="studio-workspace"
+        onContextMenu={(e) => {
+          if (!shouldAllowNativeContextMenu(e.target)) {
+            e.preventDefault();
+          }
+        }}
+        className="flex h-screen w-screen flex-col overflow-hidden bg-[#121417] text-[#e8ecf2]"
+      >
         {/* Global File / History / Layout Bar */}
         <Toolbar
           onImportClick={triggerImport}
@@ -444,6 +454,7 @@ export default function App() {
             }
           }}
         />
+        <StudioContextMenu />
       </div>
     </TooltipProvider>
   );
