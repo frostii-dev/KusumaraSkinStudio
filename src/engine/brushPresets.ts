@@ -21,6 +21,11 @@ export interface ToolCapabilitySpec {
   hasClone?: boolean;
   hasDither?: boolean;
   hasTexture?: boolean;
+  hasOutline?: boolean;
+  hasCluster?: boolean;
+  hasEdgeHighlight?: boolean;
+  hasScatter?: boolean;
+  hasPaletteRemap?: boolean;
   hasSelection?: boolean;
   hasReplaceColor?: boolean;
   hasGradient?: boolean;
@@ -121,10 +126,10 @@ export const TOOL_CAPABILITIES: Record<ToolId, ToolCapabilitySpec> = {
   },
   texture: {
     id: 'texture',
-    label: 'Texture Stamp',
+    label: 'Pattern Stamp',
     shortcut: 'T',
     category: 'pattern',
-    description: 'Apply scalable, rotatable pixel patterns with spacing.',
+    description: 'Stamp repeatable pixel motifs or captured skin regions with flip, rotation, and spacing.',
     hasSize: true,
     hasOpacity: true,
     hasSpacing: true,
@@ -219,7 +224,68 @@ export const TOOL_CAPABILITIES: Record<ToolId, ToolCapabilitySpec> = {
     category: 'select',
     description: 'Shift the selected region or active layer.',
   },
+  outline: {
+    id: 'outline',
+    label: 'Outline',
+    shortcut: 'O',
+    category: 'pixel',
+    description: 'Draw crisp inside, outside, or centered pixel-art outlines around shapes and selections.',
+    hasSize: true,
+    hasOpacity: true,
+    hasOutline: true,
+  },
+  cluster: {
+    id: 'cluster',
+    label: 'Cluster',
+    shortcut: 'Q',
+    category: 'pixel',
+    description: 'Paint cohesive pixel clusters with clean pixel-art silhouettes and custom shapes.',
+    hasOpacity: true,
+    hasSpacing: true,
+    hasRotation: true,
+    hasOrientation: true,
+    hasCluster: true,
+  },
+  edgeHighlight: {
+    id: 'edgeHighlight',
+    label: 'Edge Highlight',
+    shortcut: 'Y',
+    category: 'retouch',
+    description: 'Detect shape contours and color boundaries to apply directional inner or outer rim highlights.',
+    hasSize: true,
+    hasOpacity: true,
+    hasEdgeHighlight: true,
+  },
+  scatter: {
+    id: 'scatter',
+    label: 'Pixel Scatter',
+    shortcut: 'Shift+N',
+    category: 'pattern',
+    description: 'Scatter deterministic pixel specks or mini-clusters with spacing and subtle color jitter.',
+    hasSize: true,
+    hasOpacity: true,
+    hasSpacing: true,
+    hasScatter: true,
+  },
+  paletteRemap: {
+    id: 'paletteRemap',
+    label: 'Palette Remap',
+    shortcut: 'Shift+W',
+    category: 'retouch',
+    description: 'Remap multiple source palette colors to target colors simultaneously while preserving shading.',
+    hasSize: true,
+    hasOpacity: true,
+    hasPaletteRemap: true,
+  },
 };
+
+export const DEFAULT_CLUSTER_CUSTOM_MATRIX: number[] = [
+  0, 0, 1, 0, 0,
+  0, 1, 1, 1, 0,
+  1, 1, 1, 1, 1,
+  0, 1, 1, 1, 0,
+  0, 0, 1, 0, 0,
+];
 
 export const DEFAULT_DITHER_CUSTOM_MATRIX: number[] = [
   1, 0, 1, 0,
@@ -264,9 +330,41 @@ export function createDefaultToolSettings(): ToolSettings {
     ditherPattern: 'checkerboard',
     ditherCustomMatrix: [...DEFAULT_DITHER_CUSTOM_MATRIX],
 
-    texturePattern: 'weave',
+    texturePattern: 'stripes',
     textureScale: 1,
+    textureFlipH: false,
+    textureFlipV: false,
     textureCustomMatrix: [...DEFAULT_TEXTURE_CUSTOM_MATRIX],
+    textureCustomStamp: null,
+
+    outlineUseFg: true,
+    outlineColor: '#0b0e14',
+    outlineThickness: 1,
+    outlinePlacement: 'outside',
+    outlineAlphaThreshold: 16,
+
+    clusterShape: 'diagonal',
+    clusterSize: 3,
+    clusterCustomMatrix: [...DEFAULT_CLUSTER_CUSTOM_MATRIX],
+
+    edgeHighlightMode: 'inner',
+    edgeHighlightDirection: 'topLeft',
+    edgeHighlightIntensity: 0.45,
+    edgeHighlightThreshold: 55,
+
+    scatterDensity: 0.45,
+    scatterSpacing: 2,
+    scatterFragmentSize: 1,
+    scatterRandomness: 0.7,
+    scatterColorVariation: 0.25,
+    scatterSeed: 1337,
+
+    paletteRemapRules: [
+      { id: 'remap-1', source: '#3b4f91', target: '#84cc16', enabled: true },
+      { id: 'remap-2', source: '#ef4444', target: '#38bdf8', enabled: true },
+    ],
+    paletteRemapTolerance: 22,
+    paletteRemapPreserveLuminance: true,
 
     selectionShape: 'rect',
     selectionCombine: 'replace',
@@ -326,7 +424,47 @@ export function extractToolPresetSettings(
   if (cap.hasTexture) {
     out.texturePattern = settings.texturePattern;
     out.textureScale = settings.textureScale;
+    out.textureFlipH = settings.textureFlipH;
+    out.textureFlipV = settings.textureFlipV;
     out.textureCustomMatrix = [...settings.textureCustomMatrix];
+    out.textureCustomStamp = settings.textureCustomStamp
+      ? {
+          width: settings.textureCustomStamp.width,
+          height: settings.textureCustomStamp.height,
+          pixels: [...settings.textureCustomStamp.pixels],
+        }
+      : null;
+  }
+  if (cap.hasOutline) {
+    out.outlineUseFg = settings.outlineUseFg;
+    out.outlineColor = settings.outlineColor;
+    out.outlineThickness = settings.outlineThickness;
+    out.outlinePlacement = settings.outlinePlacement;
+    out.outlineAlphaThreshold = settings.outlineAlphaThreshold;
+  }
+  if (cap.hasCluster) {
+    out.clusterShape = settings.clusterShape;
+    out.clusterSize = settings.clusterSize;
+    out.clusterCustomMatrix = [...settings.clusterCustomMatrix];
+  }
+  if (cap.hasEdgeHighlight) {
+    out.edgeHighlightMode = settings.edgeHighlightMode;
+    out.edgeHighlightDirection = settings.edgeHighlightDirection;
+    out.edgeHighlightIntensity = settings.edgeHighlightIntensity;
+    out.edgeHighlightThreshold = settings.edgeHighlightThreshold;
+  }
+  if (cap.hasScatter) {
+    out.scatterDensity = settings.scatterDensity;
+    out.scatterSpacing = settings.scatterSpacing;
+    out.scatterFragmentSize = settings.scatterFragmentSize;
+    out.scatterRandomness = settings.scatterRandomness;
+    out.scatterColorVariation = settings.scatterColorVariation;
+    out.scatterSeed = settings.scatterSeed;
+  }
+  if (cap.hasPaletteRemap) {
+    out.paletteRemapRules = settings.paletteRemapRules.map((r) => ({ ...r }));
+    out.paletteRemapTolerance = settings.paletteRemapTolerance;
+    out.paletteRemapPreserveLuminance = settings.paletteRemapPreserveLuminance;
   }
   if (cap.hasSelection) {
     out.selectionShape = settings.selectionShape;

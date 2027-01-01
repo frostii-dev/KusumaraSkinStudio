@@ -44,6 +44,8 @@ export const TOOLS_2D_GROUPS: readonly Tool2DGroup[] = [
       { key: 'pencil', toolId: 'pencil', label: 'Pencil', shortcut: 'P' },
       { key: 'brush', toolId: 'brush', label: 'Brush', shortcut: 'B' },
       { key: 'pixelPerfect', toolId: 'pixelPerfect', label: 'Pixel Perfect', shortcut: 'A' },
+      { key: 'cluster', toolId: 'cluster', label: 'Cluster', shortcut: 'Q' },
+      { key: 'outline', toolId: 'outline', label: 'Outline', shortcut: 'O' },
       { key: 'eraser', toolId: 'eraser', label: 'Eraser', shortcut: 'E' },
       { key: 'line', toolId: 'line', label: 'Line', shortcut: 'L' },
       { key: 'rectangle', toolId: 'rectangle', label: 'Rectangle', shortcut: 'R' },
@@ -55,8 +57,10 @@ export const TOOLS_2D_GROUPS: readonly Tool2DGroup[] = [
     items: [
       { key: 'blend', toolId: 'blend', label: 'Color Blend', shortcut: 'U' },
       { key: 'shading', toolId: 'shading', label: 'Shading', shortcut: 'H' },
+      { key: 'edgeHighlight', toolId: 'edgeHighlight', label: 'Edge Highlight', shortcut: 'Y' },
       { key: 'gradient', toolId: 'gradient', label: 'Gradient', shortcut: 'K' },
       { key: 'replaceColor', toolId: 'replaceColor', label: 'Replace Color', shortcut: 'W' },
+      { key: 'paletteRemap', toolId: 'paletteRemap', label: 'Palette Remap', shortcut: 'Shift+W' },
       { key: 'eyedropper', toolId: 'eyedropper', label: 'Eyedropper', shortcut: 'I' },
       { key: 'bucket', toolId: 'bucket', label: 'Bucket Fill', shortcut: 'G' },
     ],
@@ -66,8 +70,9 @@ export const TOOLS_2D_GROUPS: readonly Tool2DGroup[] = [
     label: 'Texture',
     items: [
       { key: 'dither', toolId: 'dither', label: 'Dithering', shortcut: 'D' },
-      { key: 'texture', toolId: 'texture', label: 'Texture Stamp', shortcut: 'T' },
+      { key: 'texture', toolId: 'texture', label: 'Pattern Stamp', shortcut: 'T' },
       { key: 'noise', toolId: 'noise', label: 'Noise', shortcut: 'N' },
+      { key: 'scatter', toolId: 'scatter', label: 'Pixel Scatter', shortcut: 'Shift+N' },
       { key: 'smudge', toolId: 'smudge', label: 'Smudge', shortcut: 'J' },
       { key: 'clone', toolId: 'clone', label: 'Clone', shortcut: 'C' },
     ],
@@ -117,6 +122,11 @@ export const ALL_TOOLS: readonly ToolId[] = [
   'gradient',
   'smudge',
   'noise',
+  'outline',
+  'cluster',
+  'edgeHighlight',
+  'scatter',
+  'paletteRemap',
 ];
 
 export const TOOLS_2D_SET = new Set<ToolId>(ALL_TOOLS);

@@ -29,6 +29,13 @@ import {
   SmudgeCarryState,
   type RegionRect,
 } from './advancedBrushes';
+import {
+  applyClusterBrush,
+  applyEdgeHighlightBrush,
+  applyOutlineBrush,
+  applyPaletteRemapBrush,
+  applyScatterBrush,
+} from './skinDesignBrushes';
 import { resolveBrushOrientation } from './brushOrientation';
 
 export interface BrushStrokeSessionInit {
@@ -70,6 +77,10 @@ export class BrushStrokeSession {
   private readonly replaceAnchorPart: ReturnType<typeof findUVRectAt> = null;
 
   private lastTextureStampPt: { x: number; y: number } | null = null;
+  private lastClusterStampPt: { x: number; y: number } | null = null;
+  private lastScatterStampPt: { x: number; y: number } | null = null;
+  private scatterStepIndex = 0;
+  private readonly strokeInitialSnapshot: Uint8ClampedArray | null = null;
 
   constructor(init: BrushStrokeSessionInit) {
     this.tool = init.tool;
@@ -85,6 +96,14 @@ export class BrushStrokeSession {
     this.cloneSourceBufferCopy = init.cloneSourceBuffer
       ? new Uint8ClampedArray(init.cloneSourceBuffer)
       : null;
+
+    if (
+      this.tool === 'outline' ||
+      this.tool === 'edgeHighlight' ||
+      this.tool === 'paletteRemap'
+    ) {
+      this.strokeInitialSnapshot = new Uint8ClampedArray(this.paintCtx.buffer);
+    }
 
     if (this.tool === 'replaceColor') {
       const idx = (this.originDest.y * SKIN_WIDTH + this.originDest.x) * 4;
@@ -289,6 +308,9 @@ export class BrushStrokeSession {
           this.paintCtx,
           this.changeMap,
           clipRect,
+          this.settings.textureFlipH,
+          this.settings.textureFlipV,
+          this.settings.textureCustomStamp,
         );
       }
 
@@ -333,6 +355,143 @@ export class BrushStrokeSession {
           this.changeMap,
           clipRect,
         );
+
+      case 'outline': {
+        const snapshot = this.strokeInitialSnapshot ?? this.paintCtx.buffer;
+        const outlineRgba = this.settings.outlineUseFg
+          ? this.fgRgba
+          : hexToRgba(this.settings.outlineColor, 255);
+        return applyOutlineBrush(
+          centers,
+          snapshot,
+          {
+            color: outlineRgba,
+            thickness: this.settings.outlineThickness,
+            placement: this.settings.outlinePlacement,
+            alphaThreshold: this.settings.outlineAlphaThreshold,
+            opacity: this.settings.brushOpacity,
+            brushSize: this.settings.brushSize,
+          },
+          this.paintCtx,
+          this.changeMap,
+          clipRect,
+        );
+      }
+
+      case 'cluster': {
+        const spacing = Math.max(1, this.settings.brushSpacing);
+        const filtered: Array<{ x: number; y: number }> = [];
+        for (const c of centers) {
+          if (!this.lastClusterStampPt) {
+            filtered.push(c);
+            this.lastClusterStampPt = { x: c.x, y: c.y };
+            continue;
+          }
+          const dist = Math.hypot(
+            c.x - this.lastClusterStampPt.x,
+            c.y - this.lastClusterStampPt.y,
+          );
+          if (spacing <= 1 || dist >= spacing) {
+            filtered.push(c);
+            this.lastClusterStampPt = { x: c.x, y: c.y };
+          }
+        }
+        if (filtered.length === 0) return false;
+
+        const rotDeg =
+          orientation.mode === 'fixed'
+            ? this.settings.brushRotation
+            : (orientation.angleDeg + this.settings.brushRotation) % 360;
+
+        return applyClusterBrush(
+          filtered,
+          this.fgRgba,
+          this.settings.brushOpacity,
+          this.settings.clusterShape,
+          this.settings.clusterSize,
+          this.settings.clusterCustomMatrix,
+          rotDeg,
+          this.paintCtx,
+          this.changeMap,
+          clipRect,
+        );
+      }
+
+      case 'edgeHighlight': {
+        const snapshot = this.strokeInitialSnapshot ?? this.paintCtx.buffer;
+        return applyEdgeHighlightBrush(
+          centers,
+          snapshot,
+          this.fgRgba,
+          this.settings.edgeHighlightMode,
+          this.settings.edgeHighlightDirection,
+          this.settings.edgeHighlightIntensity,
+          this.settings.edgeHighlightThreshold,
+          this.settings.brushOpacity,
+          this.settings.brushSize,
+          this.paintCtx,
+          this.changeMap,
+          clipRect,
+        );
+      }
+
+      case 'scatter': {
+        const spacing = Math.max(1, this.settings.scatterSpacing);
+        const filtered: Array<{ x: number; y: number }> = [];
+        for (const c of centers) {
+          if (!this.lastScatterStampPt) {
+            filtered.push(c);
+            this.lastScatterStampPt = { x: c.x, y: c.y };
+            continue;
+          }
+          const dist = Math.hypot(
+            c.x - this.lastScatterStampPt.x,
+            c.y - this.lastScatterStampPt.y,
+          );
+          if (spacing <= 1 || dist >= spacing) {
+            filtered.push(c);
+            this.lastScatterStampPt = { x: c.x, y: c.y };
+          }
+        }
+        if (filtered.length === 0) return false;
+
+        const stepIdx = this.scatterStepIndex;
+        this.scatterStepIndex += filtered.length;
+
+        return applyScatterBrush(
+          filtered,
+          {
+            fgColor: this.fgRgba,
+            opacity: this.settings.brushOpacity,
+            brushSize: this.settings.brushSize,
+            density: this.settings.scatterDensity,
+            fragmentSize: this.settings.scatterFragmentSize,
+            randomness: this.settings.scatterRandomness,
+            colorVariation: this.settings.scatterColorVariation,
+            seed: this.settings.scatterSeed,
+            stepIndex: stepIdx,
+          },
+          this.paintCtx,
+          this.changeMap,
+          clipRect,
+        );
+      }
+
+      case 'paletteRemap': {
+        const snapshot = this.strokeInitialSnapshot ?? this.paintCtx.buffer;
+        return applyPaletteRemapBrush(
+          centers,
+          snapshot,
+          this.settings.paletteRemapRules,
+          this.settings.paletteRemapTolerance,
+          this.settings.paletteRemapPreserveLuminance,
+          this.settings.brushOpacity,
+          this.settings.brushSize,
+          this.paintCtx,
+          this.changeMap,
+          clipRect,
+        );
+      }
 
       default:
         return false;

@@ -1,0 +1,283 @@
+import { useEditorStore } from '../stores/editorStore';
+import {
+  checkSelectedLayerEditable,
+  layerBuffers,
+  useSkinStore,
+} from '../stores/skinStore';
+import { useToolStore } from '../stores/toolStore';
+import { cloneBuffer } from './SkinTexture';
+import {
+  clearSelectionPixels,
+  copySelectionToClipboard,
+  createPasteTransformSession,
+  createSelectionTransformSession,
+  cutSelectionToClipboard,
+  renderSelectionTransform,
+  type SelectionTransformSession,
+  type SelectionTransformState,
+} from './selectionTransform';
+
+function applyPreviewForSession(session: SelectionTransformSession): void {
+  const { previewBuffer, transformedSelection } = renderSelectionTransform(session);
+  useSkinStore.getState().previewLayerBuffer(session.layerId, previewBuffer);
+  useToolStore.getState().setSelection(transformedSelection);
+}
+
+/**
+ * Starts an interactive non-destructive Transform session for the active selection
+ * on the selected editable layer.
+ */
+export function enterSelectionTransform(): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) return true;
+  if (!toolState.selection) {
+    useEditorStore.getState().showToast('Create a selection first to transform pixels');
+    return false;
+  }
+
+  const editable = checkSelectedLayerEditable();
+  if (!editable.ok) {
+    useEditorStore.getState().showToast(editable.reason || 'Selected layer cannot be edited');
+    return false;
+  }
+
+  const skinState = useSkinStore.getState();
+  const buf = layerBuffers.get(skinState.selectedLayerId);
+  if (!buf) return false;
+
+  const session = createSelectionTransformSession(
+    skinState.selectedLayerId,
+    skinState.format,
+    buf,
+    toolState.selection,
+  );
+  if (!session) return false;
+
+  toolState.setTransformSession(session);
+  useEditorStore.getState().setMode2d('tool');
+  return true;
+}
+
+/**
+ * Updates the active transform preview in real time across 2D and 3D views without
+ * pushing an Undo entry until committed.
+ */
+export function applySelectionTransformState(
+  updater:
+    | Partial<SelectionTransformState>
+    | ((prev: SelectionTransformState) => SelectionTransformState),
+): boolean {
+  const toolState = useToolStore.getState();
+  let session = toolState.transformSession;
+  if (!session) {
+    if (!enterSelectionTransform()) return false;
+    session = useToolStore.getState().transformSession;
+    if (!session) return false;
+  }
+
+  const nextTransform: SelectionTransformState =
+    typeof updater === 'function'
+      ? updater(session.transform)
+      : { ...session.transform, ...updater };
+
+  const updatedSession: SelectionTransformSession = {
+    ...session,
+    transform: {
+      ...nextTransform,
+      width: Math.max(1, nextTransform.width),
+      height: Math.max(1, nextTransform.height),
+    },
+  };
+
+  toolState.setTransformSession(updatedSession);
+  applyPreviewForSession(updatedSession);
+  return true;
+}
+
+/**
+ * Restores the active transform preview back to its initial geometry without committing or exiting.
+ */
+export function resetSelectionTransform(): boolean {
+  const session = useToolStore.getState().transformSession;
+  if (!session) return false;
+  const resetSession: SelectionTransformSession = {
+    ...session,
+    transform: { ...session.initialTransform },
+  };
+  useToolStore.getState().setTransformSession(resetSession);
+  useSkinStore.getState().previewLayerBuffer(session.layerId, cloneBuffer(session.originalBuffer));
+  useToolStore.getState().setSelection({
+    ...session.origSelection,
+    ...(session.origSelection.mask ? { mask: new Uint8Array(session.origSelection.mask) } : {}),
+  });
+  return true;
+}
+
+/**
+ * Commits the active selection transformation as a single Undo/Redo history step.
+ */
+export function commitSelectionTransform(): boolean {
+  const toolState = useToolStore.getState();
+  const session = toolState.transformSession;
+  if (!session) return false;
+
+  const { previewBuffer, transformedSelection } = renderSelectionTransform(session);
+  const label = session.mode === 'paste' ? 'Paste Selection' : 'Transform Selection';
+  const committed = useSkinStore
+    .getState()
+    .commitLayerBufferDiff(label, session.layerId, session.originalBuffer, previewBuffer);
+
+  toolState.setTransformSession(null);
+  toolState.setSelection(transformedSelection);
+
+  if (committed) {
+    useEditorStore.getState().showToast(
+      session.mode === 'paste' ? 'Pasted pixels applied' : 'Selection transform applied',
+      'success',
+    );
+  }
+  return true;
+}
+
+/**
+ * Discards the active transform preview and restores exact pre-transform layer pixels & selection.
+ */
+export function cancelSelectionTransform(): boolean {
+  const toolState = useToolStore.getState();
+  const session = toolState.transformSession;
+  if (!session) return false;
+
+  useSkinStore.getState().previewLayerBuffer(session.layerId, cloneBuffer(session.originalBuffer));
+  toolState.setSelection(
+    session.mode === 'paste'
+      ? null
+      : {
+          ...session.origSelection,
+          ...(session.origSelection.mask ? { mask: new Uint8Array(session.origSelection.mask) } : {}),
+        },
+  );
+  toolState.setTransformSession(null);
+  useEditorStore.getState().showToast('Transform cancelled');
+  return true;
+}
+
+export function copyActiveSelection(): boolean {
+  const toolState = useToolStore.getState();
+  if (!toolState.selection) {
+    useEditorStore.getState().showToast('Select a region before copying');
+    return false;
+  }
+
+  const skinState = useSkinStore.getState();
+  const sourceBuf =
+    toolState.transformSession && toolState.transformSession.layerId === skinState.selectedLayerId
+      ? renderSelectionTransform(toolState.transformSession).previewBuffer
+      : layerBuffers.get(skinState.selectedLayerId);
+
+  if (!sourceBuf) return false;
+  const clip = copySelectionToClipboard(skinState.format, sourceBuf, toolState.selection);
+  if (!clip) return false;
+  toolState.setClipboard(clip);
+  useEditorStore.getState().showToast(`Copied ${clip.width}×${clip.height} selection`);
+  return true;
+}
+
+export function cutActiveSelection(): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) {
+    commitSelectionTransform();
+  }
+  const activeSel = useToolStore.getState().selection;
+  if (!activeSel) {
+    useEditorStore.getState().showToast('Select a region before cutting');
+    return false;
+  }
+
+  const editable = checkSelectedLayerEditable();
+  if (!editable.ok) {
+    useEditorStore.getState().showToast(editable.reason || 'Selected layer cannot be edited');
+    return false;
+  }
+
+  const skinState = useSkinStore.getState();
+  const buf = layerBuffers.get(skinState.selectedLayerId);
+  if (!buf) return false;
+
+  const result = cutSelectionToClipboard(skinState.format, buf, activeSel);
+  if (!result) return false;
+  toolState.setClipboard(result.clipboard);
+
+  if (result.changes.length > 0) {
+    skinState.commitHistory('Cut Selection', skinState.selectedLayerId, result.changes);
+    skinState.bumpTexture();
+  }
+  useEditorStore.getState().showToast(`Cut ${result.clipboard.width}×${result.clipboard.height} selection`);
+  return true;
+}
+
+export function pasteFromClipboard(): boolean {
+  const toolState = useToolStore.getState();
+  const clip = toolState.clipboard;
+  if (!clip) {
+    useEditorStore.getState().showToast('Clipboard is empty');
+    return false;
+  }
+  if (toolState.transformSession) {
+    commitSelectionTransform();
+  }
+
+  const editable = checkSelectedLayerEditable();
+  if (!editable.ok) {
+    useEditorStore.getState().showToast(editable.reason || 'Selected layer cannot be edited');
+    return false;
+  }
+
+  const skinState = useSkinStore.getState();
+  const buf = layerBuffers.get(skinState.selectedLayerId);
+  if (!buf) return false;
+
+  const pasteSession = createPasteTransformSession(
+    skinState.selectedLayerId,
+    skinState.format,
+    buf,
+    clip,
+  );
+  toolState.setTransformSession(pasteSession);
+  toolState.setTool2d('move');
+  useEditorStore.getState().setMode2d('tool');
+  applyPreviewForSession(pasteSession);
+  useEditorStore.getState().showToast(`Pasted ${clip.width}×${clip.height} — position or press Enter to commit`);
+  return true;
+}
+
+export function deleteActiveSelectionPixels(): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) {
+    // Clearing a live floating transform removes the lifted selection cleanly
+    const session = toolState.transformSession;
+    const emptyResBuf = cloneBuffer(session.underlayBuffer);
+    useSkinStore
+      .getState()
+      .commitLayerBufferDiff('Clear Selection', session.layerId, session.originalBuffer, emptyResBuf);
+    toolState.setTransformSession(null);
+    return true;
+  }
+  if (!toolState.selection) return false;
+
+  const editable = checkSelectedLayerEditable();
+  if (!editable.ok) {
+    useEditorStore.getState().showToast(editable.reason || 'Selected layer cannot be edited');
+    return false;
+  }
+
+  const skinState = useSkinStore.getState();
+  const buf = layerBuffers.get(skinState.selectedLayerId);
+  if (!buf) return false;
+
+  const changes = clearSelectionPixels(skinState.format, buf, toolState.selection);
+  if (changes.length > 0) {
+    skinState.commitHistory('Clear Selection', skinState.selectedLayerId, changes);
+    skinState.bumpTexture();
+  }
+  return true;
+}

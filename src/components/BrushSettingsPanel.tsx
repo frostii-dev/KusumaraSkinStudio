@@ -4,26 +4,40 @@ import {
   Copy,
   Crosshair,
   FlipHorizontal2,
+  FlipVertical2,
   FolderPlus,
   PencilLine,
   Plus,
   RotateCcw,
+  Scissors,
+  Shuffle,
   Trash2,
   X,
 } from 'lucide-react';
+import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { CustomSelect } from './ui/select';
 import { Slider } from './ui/slider';
 import { Switch } from './ui/switch';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { useToolStore } from '../stores/toolStore';
+import { getCompositeBuffer, useSkinStore } from '../stores/skinStore';
+import { useEditorStore } from '../stores/editorStore';
 import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import { BUILTIN_TEXTURE_PATTERNS } from '../engine/advancedBrushes';
+import { captureSelectionAsTextureStamp } from '../engine/skinDesignBrushes';
+import { enterSelectionTransform } from '../engine/selectionWorkflow';
 import { getEffectiveOrientationMode } from '../engine/brushOrientation';
 import { isToolSupportedIn3D } from '../engine/workspaceTools';
 import type {
   BlendBrushMode,
   BrushOrientationMode,
   CloneOrientationMode,
+  ClusterShapeId,
   DitherPatternId,
+  EdgeHighlightDirection,
+  EdgeHighlightMode,
+  OutlinePlacement,
   ShadingDirection,
   ShadingMode,
   TexturePatternId,
@@ -76,12 +90,46 @@ const DITHER_PATTERNS: Array<{ id: DitherPatternId; label: string }> = [
 ];
 
 const TEXTURE_PATTERNS: Array<{ id: TexturePatternId; label: string }> = [
+  { id: 'stripes', label: 'Stripes' },
+  { id: 'checkerboard', label: 'Checker' },
+  { id: 'dots', label: 'Dots' },
+  { id: 'crosses', label: 'Crosses' },
+  { id: 'diamond', label: 'Diamond' },
   { id: 'bricks', label: 'Bricks' },
   { id: 'weave', label: 'Weave' },
   { id: 'scales', label: 'Scales' },
   { id: 'bark', label: 'Bark' },
-  { id: 'dots', label: 'Dots' },
   { id: 'custom', label: 'Custom' },
+];
+
+const OUTLINE_PLACEMENTS: Array<{ id: OutlinePlacement; label: string }> = [
+  { id: 'inside', label: 'Inside' },
+  { id: 'outside', label: 'Outside' },
+  { id: 'centered', label: 'Centered' },
+];
+
+const CLUSTER_SHAPES: Array<{ id: ClusterShapeId; label: string }> = [
+  { id: 'diagonal', label: 'Diagonal' },
+  { id: 'stepped', label: 'Stepped' },
+  { id: 'diamond', label: 'Diamond' },
+  { id: 'cross', label: 'Cross' },
+  { id: 'square', label: 'Square' },
+  { id: 'custom', label: 'Custom' },
+];
+
+const EDGE_MODES: Array<{ id: EdgeHighlightMode; label: string }> = [
+  { id: 'inner', label: 'Inner Edge' },
+  { id: 'outer', label: 'Outer Rim' },
+];
+
+const EDGE_DIRS: Array<{ id: EdgeHighlightDirection; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'topLeft', label: 'Top-Left' },
+  { id: 'top', label: 'Top' },
+  { id: 'topRight', label: 'Top-Right' },
+  { id: 'left', label: 'Left' },
+  { id: 'right', label: 'Right' },
+  { id: 'bottom', label: 'Bottom' },
 ];
 
 const ORIENTATION_MODES: Array<{ id: BrushOrientationMode; label: string }> = [
@@ -99,20 +147,17 @@ const PillButton: React.FC<{
   children: React.ReactNode;
   ariaLabel?: string;
 }> = ({ active, onClick, children, ariaLabel }) => (
-  <button
+  <Button
     type="button"
+    variant={active ? 'chipActive' : 'chip'}
+    size="xs"
     onClick={onClick}
     aria-label={ariaLabel}
     aria-pressed={active}
-    className={cn(
-      'rounded-[4px] border px-2 py-1 text-[10px] font-medium transition-colors whitespace-nowrap',
-      active
-        ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-        : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] hover:border-[#3a414e] hover:text-[#e8ecf2]',
-    )}
+    className="h-auto py-1 text-[10px]"
   >
     {children}
-  </button>
+  </Button>
 );
 
 export const BrushSettingsPanel: React.FC<{
@@ -123,12 +168,15 @@ export const BrushSettingsPanel: React.FC<{
   const [presetNameInput, setPresetNameInput] = useState('');
 
   const settings = useToolStore((s) => s.settingsByTool[tool]);
+  const primaryColor = useToolStore((s) => s.primaryColor);
   const mirror = useToolStore((s) => s.mirror);
   const selection = useToolStore((s) => s.selection);
   const cloneSource = useToolStore((s) => s.cloneSource);
   const clonePickingPane = useToolStore((s) => s.clonePickingPane);
   const brushPresets = useToolStore((s) => s.brushPresets);
   const activePresetId = useToolStore((s) => s.activePresetIdByPane[pane]);
+  const format = useSkinStore((s) => s.format);
+  const showToast = useEditorStore((s) => s.showToast);
 
   const setBrushSize = useToolStore((s) => s.setBrushSize);
   const setBrushOpacity = useToolStore((s) => s.setBrushOpacity);
@@ -155,7 +203,35 @@ export const BrushSettingsPanel: React.FC<{
   const toggleDitherMatrixCell = useToolStore((s) => s.toggleDitherMatrixCell);
   const setTexturePattern = useToolStore((s) => s.setTexturePattern);
   const setTextureScale = useToolStore((s) => s.setTextureScale);
+  const setTextureFlipH = useToolStore((s) => s.setTextureFlipH);
+  const setTextureFlipV = useToolStore((s) => s.setTextureFlipV);
   const toggleTextureMatrixCell = useToolStore((s) => s.toggleTextureMatrixCell);
+  const setTextureCustomStamp = useToolStore((s) => s.setTextureCustomStamp);
+  const setOutlineUseFg = useToolStore((s) => s.setOutlineUseFg);
+  const setOutlineColor = useToolStore((s) => s.setOutlineColor);
+  const setOutlineThickness = useToolStore((s) => s.setOutlineThickness);
+  const setOutlinePlacement = useToolStore((s) => s.setOutlinePlacement);
+  const setOutlineAlphaThreshold = useToolStore((s) => s.setOutlineAlphaThreshold);
+  const setClusterShape = useToolStore((s) => s.setClusterShape);
+  const setClusterSize = useToolStore((s) => s.setClusterSize);
+  const toggleClusterMatrixCell = useToolStore((s) => s.toggleClusterMatrixCell);
+  const setEdgeHighlightMode = useToolStore((s) => s.setEdgeHighlightMode);
+  const setEdgeHighlightDirection = useToolStore((s) => s.setEdgeHighlightDirection);
+  const setEdgeHighlightIntensity = useToolStore((s) => s.setEdgeHighlightIntensity);
+  const setEdgeHighlightThreshold = useToolStore((s) => s.setEdgeHighlightThreshold);
+  const setScatterDensity = useToolStore((s) => s.setScatterDensity);
+  const setScatterSpacing = useToolStore((s) => s.setScatterSpacing);
+  const setScatterFragmentSize = useToolStore((s) => s.setScatterFragmentSize);
+  const setScatterRandomness = useToolStore((s) => s.setScatterRandomness);
+  const setScatterColorVariation = useToolStore((s) => s.setScatterColorVariation);
+  const randomizeScatterSeed = useToolStore((s) => s.randomizeScatterSeed);
+  const addPaletteRemapRule = useToolStore((s) => s.addPaletteRemapRule);
+  const updatePaletteRemapRule = useToolStore((s) => s.updatePaletteRemapRule);
+  const removePaletteRemapRule = useToolStore((s) => s.removePaletteRemapRule);
+  const setPaletteRemapTolerance = useToolStore((s) => s.setPaletteRemapTolerance);
+  const setPaletteRemapPreserveLuminance = useToolStore(
+    (s) => s.setPaletteRemapPreserveLuminance,
+  );
   const setSelection = useToolStore((s) => s.setSelection);
   const setSelectionShape = useToolStore((s) => s.setSelectionShape);
   const setSelectionCombine = useToolStore((s) => s.setSelectionCombine);
@@ -193,6 +269,20 @@ export const BrushSettingsPanel: React.FC<{
     }
     return BUILTIN_TEXTURE_PATTERNS[settings.texturePattern];
   }, [settings.texturePattern, settings.textureCustomMatrix]);
+
+  const handleCaptureSelectionStamp = () => {
+    if (!selection) {
+      showToast('Create a selection first to capture a custom stamp', 'neutral');
+      return;
+    }
+    const stamp = captureSelectionAsTextureStamp(getCompositeBuffer(), selection, format);
+    if (!stamp) {
+      showToast('Selected region has no opaque pixels to capture', 'neutral');
+      return;
+    }
+    setTextureCustomStamp(stamp);
+    showToast(`Captured ${stamp.width}×${stamp.height} pattern stamp`, 'success');
+  };
 
   const clonePickingActive = clonePickingPane === pane;
   const showMirrorControl =
@@ -395,9 +485,9 @@ export const BrushSettingsPanel: React.FC<{
               aria-pressed={clonePickingActive}
               aria-label="Pick clone source"
               className={cn(
-                'flex flex-1 items-center justify-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-[11px] font-medium transition-colors',
+                'flex flex-1 items-center justify-center gap-1.5 rounded-none border px-2 py-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                 clonePickingActive
-                  ? 'border-[#38bdf8] bg-[#38bdf8]/20 text-[#7dd3fc]'
+                  ? 'border-[#38bdf8] bg-[#38bdf8]/20 text-[#7dd3fc] font-semibold shadow-[inset_0_-2px_0_0_#38bdf8]'
                   : 'border-[#2b303a] bg-[#14171c] text-[#e8ecf2] hover:border-[#3a414e]',
               )}
             >
@@ -410,7 +500,7 @@ export const BrushSettingsPanel: React.FC<{
             </button>
           </div>
 
-          <div className="rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 py-1 text-[10px] text-[#98a2b1]">
+          <div className="rounded-none border border-[#2b303a] bg-[#121417] px-2 py-1 text-[10px] text-[#98a2b1]">
             {cloneSource ? (
               <span className="font-[var(--font-mono)] text-[#7dd3fc]">
                 Source: ({cloneSource.x}, {cloneSource.y}) ·{' '}
@@ -475,16 +565,17 @@ export const BrushSettingsPanel: React.FC<{
           {settings.ditherPattern === 'custom' && (
             <div className="space-y-1 pt-1">
               <span className="block text-[10px] text-[#7b8594]">4×4 Pattern Matrix (click cells)</span>
-              <div className="grid w-24 grid-cols-4 gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-1">
+              <div className="grid w-24 grid-cols-4 gap-0.5 rounded-none border border-[#2b303a] bg-[#121417] p-1">
                 {settings.ditherCustomMatrix.slice(0, 16).map((cell, idx) => (
                   <button
                     key={idx}
                     type="button"
                     aria-label={`Dither cell ${idx + 1}`}
+                    aria-pressed={Boolean(cell)}
                     onClick={() => toggleDitherMatrixCell(idx)}
                     className={cn(
-                      'h-4 w-4 rounded-[2px] border border-[#2b303a]',
-                      cell ? 'bg-[#a3e635]' : 'bg-[#1e242b]',
+                      'h-4 w-4 rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      cell ? 'border-[#bef264] bg-[#a3e635]' : 'border-[#2b303a] bg-[#1e242b] hover:border-[#495365]',
                     )}
                   />
                 ))}
@@ -494,13 +585,13 @@ export const BrushSettingsPanel: React.FC<{
         </div>
       )}
 
-      {/* Texture Brush */}
+      {/* Pattern Stamp Brush */}
       {cap.hasTexture && (
         <div className="space-y-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 space-y-1.5">
-              <span className="block text-[11px] text-[#8f98a6]">Pattern Preset</span>
-              <div className="grid grid-cols-3 gap-1" role="group" aria-label="Texture pattern">
+              <span className="block text-[11px] text-[#8f98a6]">Pattern Motif</span>
+              <div className="grid grid-cols-2 gap-1" role="group" aria-label="Pattern motif">
                 {TEXTURE_PATTERNS.map((t) => (
                   <PillButton
                     key={t.id}
@@ -513,26 +604,137 @@ export const BrushSettingsPanel: React.FC<{
               </div>
             </div>
 
-            <div
-              aria-label="Texture pattern preview"
-              className="grid shrink-0 gap-px rounded-[4px] border border-[#2b303a] bg-[#121417] p-1"
-              style={{
-                gridTemplateColumns: `repeat(${texturePreviewGrid.size}, 6px)`,
-              }}
+            {settings.texturePattern === 'custom' && settings.textureCustomStamp ? (
+              <div
+                aria-label="Captured RGBA stamp preview"
+                className="grid shrink-0 gap-px rounded-none border border-[#2b303a] bg-[#121417] p-1"
+                style={{
+                  gridTemplateColumns: `repeat(${Math.min(8, settings.textureCustomStamp.width)}, 5px)`,
+                }}
+              >
+                {Array.from(
+                  {
+                    length:
+                      Math.min(8, settings.textureCustomStamp.width) *
+                      Math.min(8, settings.textureCustomStamp.height),
+                  },
+                  (_, i) => {
+                    const cols = Math.min(8, settings.textureCustomStamp!.width);
+                    const x = i % cols;
+                    const y = Math.floor(i / cols);
+                    const idx = (y * settings.textureCustomStamp!.width + x) * 4;
+                    const r = settings.textureCustomStamp!.pixels[idx] ?? 0;
+                    const g = settings.textureCustomStamp!.pixels[idx + 1] ?? 0;
+                    const b = settings.textureCustomStamp!.pixels[idx + 2] ?? 0;
+                    const a = (settings.textureCustomStamp!.pixels[idx + 3] ?? 0) / 255;
+                    return (
+                      <span
+                        key={i}
+                        className="h-[5px] w-[5px] rounded-none"
+                        style={{
+                          backgroundColor:
+                            a > 0.02
+                              ? `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`
+                              : 'rgba(255,255,255,0.04)',
+                        }}
+                      />
+                    );
+                  },
+                )}
+              </div>
+            ) : (
+              <div
+                aria-label="Texture pattern preview"
+                className="grid shrink-0 gap-px rounded-none border border-[#2b303a] bg-[#121417] p-1"
+                style={{
+                  gridTemplateColumns: `repeat(${texturePreviewGrid.size}, 6px)`,
+                }}
+              >
+                {texturePreviewGrid.weights
+                  .slice(0, texturePreviewGrid.size * texturePreviewGrid.size)
+                  .map((w, i) => (
+                    <span
+                      key={i}
+                      className="h-1.5 w-1.5 rounded-none"
+                      style={{
+                        backgroundColor:
+                          w > 0.05
+                            ? `rgba(163, 230, 53, ${Math.max(0.25, w)})`
+                            : 'rgba(255,255,255,0.04)',
+                      }}
+                    />
+                  ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant={settings.textureFlipH ? 'chipActive' : 'chip'}
+              size="xs"
+              onClick={() => setTextureFlipH(!settings.textureFlipH)}
+              aria-pressed={settings.textureFlipH}
+              aria-label="Flip pattern horizontally"
+              className="flex-1 text-[10px]"
             >
-              {texturePreviewGrid.weights
-                .slice(0, texturePreviewGrid.size * texturePreviewGrid.size)
-                .map((w, i) => (
-                  <span
-                    key={i}
-                    className="h-1.5 w-1.5 rounded-[1px]"
-                    style={{
-                      backgroundColor:
-                        w > 0.05 ? `rgba(163, 230, 53, ${Math.max(0.25, w)})` : 'rgba(255,255,255,0.04)',
-                    }}
-                  />
-                ))}
-            </div>
+              <FlipHorizontal2 className="h-3 w-3" />
+              <span>Flip H</span>
+            </Button>
+            <Button
+              type="button"
+              variant={settings.textureFlipV ? 'chipActive' : 'chip'}
+              size="xs"
+              onClick={() => setTextureFlipV(!settings.textureFlipV)}
+              aria-pressed={settings.textureFlipV}
+              aria-label="Flip pattern vertically"
+              className="flex-1 text-[10px]"
+            >
+              <FlipVertical2 className="h-3 w-3" />
+              <span>Flip V</span>
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="flex flex-1" tabIndex={!selection ? 0 : undefined}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={!selection}
+                    onClick={handleCaptureSelectionStamp}
+                    aria-label="Capture custom stamp from selection"
+                    className="flex-1 text-[10px]"
+                  >
+                    <Scissors className="h-3 w-3 text-[#a3e635]" />
+                    <span>Capture Selection</span>
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel
+                  label="Capture Custom Stamp"
+                  description={
+                    selection
+                      ? `Capture ${selection.w}×${selection.h} selection preserving alpha`
+                      : 'Select a region first to capture as a custom stamp'
+                  }
+                />
+              </TooltipContent>
+            </Tooltip>
+            {settings.textureCustomStamp && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="iconXs"
+                onClick={() => setTextureCustomStamp(null)}
+                aria-label="Clear captured custom stamp"
+              >
+                <X className="h-3 w-3" />
+              </Button>
+            )}
           </div>
 
           <div className="space-y-1">
@@ -552,63 +754,488 @@ export const BrushSettingsPanel: React.FC<{
             />
           </div>
 
-          {cap.hasSpacing && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#8f98a6]">Spacing</span>
-                <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
-                  {settings.brushSpacing}px
-                </span>
-              </div>
-              <Slider
-                value={[settings.brushSpacing]}
-                min={1}
-                max={8}
-                step={1}
-                aria-label="Brush spacing"
-                onValueChange={([v]) => setBrushSpacing(tool, v)}
-              />
-            </div>
-          )}
-
-          {cap.hasRotation && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#8f98a6]">Pattern Rotation</span>
-                <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
-                  {Math.round(settings.brushRotation)}°
-                </span>
-              </div>
-              <Slider
-                value={[Math.round(settings.brushRotation)]}
-                min={0}
-                max={360}
-                step={15}
-                aria-label="Brush rotation"
-                onValueChange={([v]) => setBrushRotation(tool, v)}
-              />
-            </div>
-          )}
-
-          {settings.texturePattern === 'custom' && (
+          {settings.texturePattern === 'custom' && !settings.textureCustomStamp && (
             <div className="space-y-1">
               <span className="block text-[10px] text-[#7b8594]">5×5 Stamp Matrix</span>
-              <div className="grid w-28 grid-cols-5 gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-1">
+              <div className="grid w-28 grid-cols-5 gap-0.5 rounded-none border border-[#2b303a] bg-[#121417] p-1">
                 {settings.textureCustomMatrix.slice(0, 25).map((cell, idx) => (
                   <button
                     key={idx}
                     type="button"
                     aria-label={`Texture cell ${idx + 1}`}
+                    aria-pressed={Boolean(cell)}
                     onClick={() => toggleTextureMatrixCell(idx)}
                     className={cn(
-                      'h-4 w-4 rounded-[2px] border border-[#2b303a]',
-                      cell ? 'bg-[#a3e635]' : 'bg-[#1e242b]',
+                      'h-4 w-4 rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      cell
+                        ? 'border-[#bef264] bg-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#1e242b] hover:border-[#495365]',
                     )}
                   />
                 ))}
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Outline Brush */}
+      {cap.hasOutline && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#8f98a6]">Use Foreground Color</span>
+            <Switch
+              checked={settings.outlineUseFg}
+              onCheckedChange={setOutlineUseFg}
+              aria-label="Use foreground color for outline"
+            />
+          </div>
+
+          {!settings.outlineUseFg && (
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#8f98a6]">Outline Color</span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-[var(--font-mono)] text-[10px] text-[#c5ccd7]">
+                  {settings.outlineColor.toUpperCase()}
+                </span>
+                <input
+                  type="color"
+                  aria-label="Outline color"
+                  value={settings.outlineColor}
+                  onChange={(e) => setOutlineColor(e.target.value)}
+                  className="h-5 w-7 cursor-pointer rounded-none border border-[#2b303a] bg-transparent p-0"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#8f98a6]">Placement</span>
+            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Outline placement">
+              {OUTLINE_PLACEMENTS.map((p) => (
+                <PillButton
+                  key={p.id}
+                  active={settings.outlinePlacement === p.id}
+                  onClick={() => setOutlinePlacement(p.id)}
+                >
+                  {p.label}
+                </PillButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#8f98a6]">Thickness</span>
+            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Outline thickness">
+              {[1, 2, 3].map((t) => (
+                <PillButton
+                  key={t}
+                  active={settings.outlineThickness === t}
+                  onClick={() => setOutlineThickness(t)}
+                >
+                  {t}px
+                </PillButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Alpha Threshold</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {settings.outlineAlphaThreshold}
+              </span>
+            </div>
+            <Slider
+              value={[settings.outlineAlphaThreshold]}
+              min={1}
+              max={250}
+              step={5}
+              aria-label="Outline alpha threshold"
+              onValueChange={([v]) => setOutlineAlphaThreshold(v)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Cluster Brush */}
+      {cap.hasCluster && (
+        <div className="space-y-2.5">
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#8f98a6]">Cluster Shape</span>
+            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Cluster shape">
+              {CLUSTER_SHAPES.map((s) => (
+                <PillButton
+                  key={s.id}
+                  active={settings.clusterShape === s.id}
+                  onClick={() => setClusterShape(s.id)}
+                >
+                  {s.label}
+                </PillButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Cluster Size</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {settings.clusterSize}px
+              </span>
+            </div>
+            <Slider
+              value={[settings.clusterSize]}
+              min={2}
+              max={7}
+              step={1}
+              aria-label="Cluster size"
+              onValueChange={([v]) => setClusterSize(v)}
+            />
+          </div>
+
+          {settings.clusterShape === 'custom' && (
+            <div className="space-y-1">
+              <span className="block text-[10px] text-[#7b8594]">5×5 Cluster Matrix</span>
+              <div className="grid w-28 grid-cols-5 gap-0.5 rounded-none border border-[#2b303a] bg-[#121417] p-1">
+                {settings.clusterCustomMatrix.slice(0, 25).map((cell, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    aria-label={`Cluster cell ${idx + 1}`}
+                    aria-pressed={Boolean(cell)}
+                    onClick={() => toggleClusterMatrixCell(idx)}
+                    className={cn(
+                      'h-4 w-4 rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      cell
+                        ? 'border-[#bef264] bg-[#a3e635]'
+                        : 'border-[#2b303a] bg-[#1e242b] hover:border-[#495365]',
+                    )}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Edge Highlight Brush */}
+      {cap.hasEdgeHighlight && (
+        <div className="space-y-2.5">
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#8f98a6]">Highlight Mode</span>
+            <div className="grid grid-cols-2 gap-1" role="group" aria-label="Edge highlight mode">
+              {EDGE_MODES.map((m) => (
+                <PillButton
+                  key={m.id}
+                  active={settings.edgeHighlightMode === m.id}
+                  onClick={() => setEdgeHighlightMode(m.id)}
+                >
+                  {m.label}
+                </PillButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#8f98a6]">Edge Direction</span>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Edge highlight direction">
+              {EDGE_DIRS.map((d) => (
+                <PillButton
+                  key={d.id}
+                  active={settings.edgeHighlightDirection === d.id}
+                  onClick={() => setEdgeHighlightDirection(d.id)}
+                >
+                  {d.label}
+                </PillButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Highlight Intensity</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {Math.round(settings.edgeHighlightIntensity * 100)}%
+              </span>
+            </div>
+            <Slider
+              value={[Math.round(settings.edgeHighlightIntensity * 100)]}
+              min={5}
+              max={100}
+              step={5}
+              aria-label="Edge highlight intensity"
+              onValueChange={([v]) => setEdgeHighlightIntensity(v / 100)}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Edge Sensitivity</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {settings.edgeHighlightThreshold}
+              </span>
+            </div>
+            <Slider
+              value={[settings.edgeHighlightThreshold]}
+              min={10}
+              max={200}
+              step={5}
+              aria-label="Edge sensitivity threshold"
+              onValueChange={([v]) => setEdgeHighlightThreshold(v)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Pixel Scatter Brush */}
+      {cap.hasScatter && (
+        <div className="space-y-2.5">
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#8f98a6]">Fragment Size</span>
+            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Scatter fragment size">
+              {([1, 2, 3] as const).map((fs) => (
+                <PillButton
+                  key={fs}
+                  active={settings.scatterFragmentSize === fs}
+                  onClick={() => setScatterFragmentSize(fs)}
+                >
+                  {fs}px
+                </PillButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Density</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {Math.round(settings.scatterDensity * 100)}%
+              </span>
+            </div>
+            <Slider
+              value={[Math.round(settings.scatterDensity * 100)]}
+              min={10}
+              max={100}
+              step={5}
+              aria-label="Scatter density"
+              onValueChange={([v]) => setScatterDensity(v / 100)}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Scatter Spacing</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {settings.scatterSpacing}px
+              </span>
+            </div>
+            <Slider
+              value={[settings.scatterSpacing]}
+              min={1}
+              max={6}
+              step={1}
+              aria-label="Scatter spacing"
+              onValueChange={([v]) => setScatterSpacing(v)}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Randomness</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {Math.round(settings.scatterRandomness * 100)}%
+              </span>
+            </div>
+            <Slider
+              value={[Math.round(settings.scatterRandomness * 100)]}
+              min={0}
+              max={100}
+              step={5}
+              aria-label="Scatter randomness"
+              onValueChange={([v]) => setScatterRandomness(v / 100)}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Color Variation</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {Math.round(settings.scatterColorVariation * 100)}%
+              </span>
+            </div>
+            <Slider
+              value={[Math.round(settings.scatterColorVariation * 100)]}
+              min={0}
+              max={100}
+              step={5}
+              aria-label="Scatter color variation"
+              onValueChange={([v]) => setScatterColorVariation(v / 100)}
+            />
+          </div>
+
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            onClick={randomizeScatterSeed}
+            aria-label="Randomize scatter seed"
+            className="w-full text-[10px]"
+          >
+            <Shuffle className="h-3 w-3 text-[#a3e635]" />
+            <span>New Seed ({settings.scatterSeed % 10000})</span>
+          </Button>
+        </div>
+      )}
+
+      {/* Palette Remap Brush */}
+      {cap.hasPaletteRemap && (
+        <div className="space-y-2.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#8f98a6]">Color Tolerance</span>
+              <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                {settings.paletteRemapTolerance}%
+              </span>
+            </div>
+            <Slider
+              value={[settings.paletteRemapTolerance]}
+              min={0}
+              max={100}
+              step={1}
+              aria-label="Palette remap tolerance"
+              onValueChange={([v]) => setPaletteRemapTolerance(v)}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#8f98a6]">Preserve Shading</span>
+            <Switch
+              checked={settings.paletteRemapPreserveLuminance}
+              onCheckedChange={setPaletteRemapPreserveLuminance}
+              aria-label="Preserve underlying shading luminance during palette remap"
+            />
+          </div>
+
+          <div className="space-y-1.5 rounded-none border border-[#2b303a] bg-[#121417] p-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-medium text-[#8f98a6]">
+                Source → Target Pairs
+              </span>
+              <button
+                type="button"
+                onClick={() => addPaletteRemapRule(primaryColor, '#a3e635')}
+                disabled={settings.paletteRemapRules.length >= 8}
+                aria-label="Add palette remap pair"
+                className="flex items-center gap-0.5 text-[10px] text-[#a3e635] hover:underline disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" /> Add Pair
+              </button>
+            </div>
+            <div className="space-y-1">
+              {settings.paletteRemapRules.map((rule, idx) => (
+                <div
+                  key={rule.id}
+                  data-remap-rule-idx={idx}
+                  className="flex items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePaletteRemapRule(rule.id, { enabled: !rule.enabled })
+                    }
+                    aria-pressed={rule.enabled}
+                    aria-label={`Toggle remap rule ${idx + 1}`}
+                    className={cn(
+                      'flex h-5 w-5 shrink-0 items-center justify-center rounded-none border text-[10px]',
+                      rule.enabled
+                        ? 'border-[#84cc16] bg-[#1c2418] text-[#bef264]'
+                        : 'border-[#2b303a] bg-[#181c22] text-[#646e7d]',
+                    )}
+                  >
+                    {rule.enabled ? <Check className="h-3 w-3" /> : null}
+                  </button>
+                  <input
+                    type="color"
+                    aria-label={`Remap rule ${idx + 1} source color`}
+                    value={rule.source}
+                    onChange={(e) =>
+                      updatePaletteRemapRule(rule.id, { source: e.target.value })
+                    }
+                    className="h-5 w-6 shrink-0 cursor-pointer rounded-none border border-[#2b303a] bg-transparent p-0"
+                  />
+                  <span className="text-[10px] text-[#7b8594]">→</span>
+                  <input
+                    type="color"
+                    aria-label={`Remap rule ${idx + 1} target color`}
+                    value={rule.target}
+                    onChange={(e) =>
+                      updatePaletteRemapRule(rule.id, { target: e.target.value })
+                    }
+                    className="h-5 w-6 shrink-0 cursor-pointer rounded-none border border-[#2b303a] bg-transparent p-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePaletteRemapRule(rule.id, { target: primaryColor })
+                    }
+                    aria-label={`Set rule ${idx + 1} target to foreground color`}
+                    className="rounded-none border border-[#2b303a] bg-[#16191e] px-1 py-0.5 text-[9px] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]"
+                  >
+                    FG
+                  </button>
+                  {settings.paletteRemapRules.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={`Remove remap rule ${idx + 1}`}
+                      onClick={() => removePaletteRemapRule(rule.id)}
+                      className="ml-auto text-[#7b8594] hover:text-[#fca5a5]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared Spacing & Rotation for Stamp / Cluster brushes (exclude scatter which has scatterSpacing) */}
+      {cap.hasSpacing && !cap.hasScatter && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#8f98a6]">Spacing</span>
+            <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+              {settings.brushSpacing}px
+            </span>
+          </div>
+          <Slider
+            value={[settings.brushSpacing]}
+            min={1}
+            max={8}
+            step={1}
+            aria-label="Brush spacing"
+            onValueChange={([v]) => setBrushSpacing(tool, v)}
+          />
+        </div>
+      )}
+
+      {cap.hasRotation && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#8f98a6]">Rotation</span>
+            <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+              {Math.round(settings.brushRotation)}°
+            </span>
+          </div>
+          <Slider
+            value={[Math.round(settings.brushRotation)]}
+            min={0}
+            max={360}
+            step={15}
+            aria-label="Brush rotation"
+            onValueChange={([v]) => setBrushRotation(tool, v)}
+          />
         </div>
       )}
 
@@ -658,24 +1285,35 @@ export const BrushSettingsPanel: React.FC<{
           </div>
 
           {selection && (
-            <div className="flex items-center justify-between rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 py-1">
-              <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#c5ccd7]">
-                {selection.x},{selection.y} · {selection.w}×{selection.h}
-              </span>
-              <button
+            <div className="space-y-1.5 rounded-none border border-[#2b303a] bg-[#121417] px-2 py-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#c5ccd7]">
+                  {selection.x},{selection.y} · {selection.w}×{selection.h}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelection(null)}
+                  className="text-[10px] font-medium text-[#a3e635] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
+                >
+                  Clear
+                </button>
+              </div>
+              <Button
                 type="button"
-                onClick={() => setSelection(null)}
-                className="text-[10px] font-medium text-[#a3e635] hover:underline"
+                variant="chipActive"
+                size="xs"
+                onClick={() => enterSelectionTransform()}
+                className="w-full text-[10px]"
               >
-                Clear
-              </button>
+                Transform Pixels (Ctrl+T)
+              </Button>
             </div>
           )}
         </div>
       )}
 
       {tool === 'selectFill' && (
-        <div className="rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 py-1.5 text-[10px] text-[#98a2b1]">
+        <div className="rounded-none border border-[#2b303a] bg-[#121417] px-2 py-1.5 text-[10px] text-[#98a2b1]">
           {selection ? (
             <div className="flex items-center justify-between">
               <span className="text-[#a3e635]">
@@ -760,7 +1398,7 @@ export const BrushSettingsPanel: React.FC<{
           </div>
 
           {settings.gradientColorMode === 'fgToBg' && (
-            <div className="space-y-1.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-2">
+            <div className="space-y-1.5 rounded-none border border-[#2b303a] bg-[#121417] p-2">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-medium text-[#8f98a6]">Gradient Stops</span>
                 <button
@@ -773,7 +1411,7 @@ export const BrushSettingsPanel: React.FC<{
                     ]);
                   }}
                   aria-label="Add gradient stop"
-                  className="flex items-center gap-0.5 text-[10px] text-[#a3e635] hover:underline"
+                  className="flex items-center gap-0.5 text-[10px] text-[#a3e635] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                 >
                   <Plus className="h-3 w-3" /> Add
                 </button>
@@ -790,7 +1428,7 @@ export const BrushSettingsPanel: React.FC<{
                       );
                       setGradientStops(next);
                     }}
-                    className="h-5 w-6 shrink-0 cursor-pointer rounded-[3px] border border-[#2b303a] bg-transparent p-0"
+                    className="h-5 w-6 shrink-0 cursor-pointer rounded-none border border-[#2b303a] bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                   />
                   <Slider
                     value={[Math.round(stop.offset * 100)]}
@@ -907,40 +1545,33 @@ export const BrushSettingsPanel: React.FC<{
       {/* Shared Mirror Symmetry */}
       {showMirrorControl && (
         <div className="flex items-center justify-between gap-2 border-t border-[#2b303a] pt-2">
-          <button
+          <Button
             type="button"
+            variant={mirror.enabled ? 'chipActive' : 'chip'}
+            size="xs"
             onClick={toggleMirror}
             aria-pressed={mirror.enabled}
             aria-label="Toggle mirror painting (S)"
-            className={cn(
-              'flex h-6 items-center gap-1.5 rounded-[4px] border px-2 text-[10px] font-medium transition-colors',
-              mirror.enabled
-                ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] hover:text-[#e8ecf2]',
-            )}
           >
             <FlipHorizontal2 className="h-3 w-3" />
             <span>Mirror: {mirror.enabled ? 'On' : 'Off'}</span>
-          </button>
+          </Button>
 
           {mirror.enabled && (
             <div className="flex items-center gap-1">
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <button
+                  <Button
                     type="button"
+                    variant={mirror.horizontal ? 'chipActive' : 'chip'}
+                    size="iconXs"
                     onClick={() => setMirrorHorizontal(!mirror.horizontal)}
                     aria-pressed={mirror.horizontal}
                     aria-label="Horizontal symmetry (left to right)"
-                    className={cn(
-                      'h-6 w-6 rounded-[4px] border text-[10px] font-semibold',
-                      mirror.horizontal
-                        ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                        : 'border-[#2b303a] bg-[#121417] text-[#687382]',
-                    )}
+                    className="text-[10px] font-semibold"
                   >
                     H
-                  </button>
+                  </Button>
                 </TooltipTrigger>
                 <TooltipContent side="top">
                   <TooltipLabel label="Horizontal Symmetry" description="Mirror left ↔ right" />
@@ -948,20 +1579,17 @@ export const BrushSettingsPanel: React.FC<{
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <button
+                  <Button
                     type="button"
+                    variant={mirror.vertical ? 'chipActive' : 'chip'}
+                    size="iconXs"
                     onClick={() => setMirrorVertical(!mirror.vertical)}
                     aria-pressed={mirror.vertical}
                     aria-label="Vertical symmetry (top to bottom)"
-                    className={cn(
-                      'h-6 w-6 rounded-[4px] border text-[10px] font-semibold',
-                      mirror.vertical
-                        ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                        : 'border-[#2b303a] bg-[#121417] text-[#687382]',
-                    )}
+                    className="text-[10px] font-semibold"
                   >
                     V
-                  </button>
+                  </Button>
                 </TooltipTrigger>
                 <TooltipContent side="top">
                   <TooltipLabel label="Vertical Symmetry" description="Mirror top ↕ bottom" />
@@ -1017,15 +1645,17 @@ export const BrushSettingsPanel: React.FC<{
           </span>
           <Tooltip>
             <TooltipTrigger asChild>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="xs"
                 onClick={() => restoreDefaultToolSettings(tool, pane)}
                 aria-label={`Restore default ${cap.label} settings`}
-                className="flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                className="h-5 gap-1 px-1.5 text-[10px]"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>Reset</span>
-              </button>
+              </Button>
             </TooltipTrigger>
             <TooltipContent side="top">
               <TooltipLabel label="Restore default settings for this tool" />
@@ -1034,27 +1664,27 @@ export const BrushSettingsPanel: React.FC<{
         </div>
 
         {panePresets.length > 0 && (
-          <select
-            aria-label={`Select ${pane.toUpperCase()} custom brush preset`}
+          <CustomSelect
+            ariaLabel={`Select ${pane.toUpperCase()} custom brush preset`}
+            triggerTestId={`brush-preset-select-${pane}`}
+            size="sm"
             value={activePresetId ?? ''}
-            onChange={(e) => {
-              if (e.target.value) applyBrushPreset(e.target.value, pane);
+            placeholder="Custom settings…"
+            onValueChange={(val) => {
+              if (val) applyBrushPreset(val, pane);
             }}
-            className="h-7 w-full rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 text-[11px] text-[#e8ecf2] focus:border-[#84cc16] focus:outline-none"
-          >
-            <option value="">Custom settings…</option>
-            {panePresets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({TOOL_CAPABILITIES[p.tool]?.label ?? p.tool})
-              </option>
-            ))}
-          </select>
+            options={panePresets.map((p) => ({
+              value: p.id,
+              label: `${p.name} (${TOOL_CAPABILITIES[p.tool]?.label ?? p.tool})`,
+            }))}
+          />
         )}
 
         {presetMode !== 'idle' ? (
           <div className="flex items-center gap-1">
-            <input
+            <Input
               type="text"
+              size="sm"
               autoFocus
               aria-label="Brush preset name"
               placeholder={presetMode === 'save' ? 'Preset name…' : 'New preset name…'}
@@ -1067,58 +1697,63 @@ export const BrushSettingsPanel: React.FC<{
                   setPresetNameInput('');
                 }
               }}
-              className="h-7 min-w-0 flex-1 rounded-[4px] border border-[#3a414e] bg-[#121417] px-2 text-[11px] text-[#e8ecf2] focus:border-[#84cc16] focus:outline-none"
+              className="min-w-0 flex-1 border-[#3a414e]"
             />
-            <button
+            <Button
               type="button"
+              variant="default"
+              size="iconSm"
               onClick={commitPresetForm}
               aria-label="Confirm preset name"
-              className="flex h-7 w-7 items-center justify-center rounded-[4px] bg-[#84cc16] text-[#0f1606] hover:bg-[#a3e635]"
             >
               <Check className="h-3.5 w-3.5" />
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="iconSm"
               onClick={() => {
                 setPresetMode('idle');
                 setPresetNameInput('');
               }}
               aria-label="Cancel preset edit"
-              className="flex h-7 w-7 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
             >
               <X className="h-3.5 w-3.5" />
-            </button>
+            </Button>
           </div>
         ) : (
           <div className="flex items-center gap-1">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="xs"
               onClick={() => {
                 setPresetNameInput(`${cap.label} Preset`);
                 setPresetMode('save');
               }}
               aria-label={`Save ${pane.toUpperCase()} brush preset`}
-              className="flex flex-1 items-center justify-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#21252c] px-2 py-1 text-[10px] font-medium text-[#e8ecf2] hover:border-[#3a414e] hover:bg-[#2a2f38]"
+              className="flex-1 text-[10px]"
             >
               <FolderPlus className="h-3 w-3 text-[#a3e635]" />
               <span>Save Preset</span>
-            </button>
+            </Button>
 
             {activePreset && (
               <>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="iconXs"
                       onClick={() => {
                         setPresetNameInput(activePreset.name);
                         setPresetMode('rename');
                       }}
                       aria-label="Rename brush preset"
-                      className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
                     >
                       <PencilLine className="h-3 w-3" />
-                    </button>
+                    </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top">
                     <TooltipLabel label="Rename Preset" />
@@ -1126,14 +1761,15 @@ export const BrushSettingsPanel: React.FC<{
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="iconXs"
                       onClick={() => duplicateBrushPreset(activePreset.id, pane)}
                       aria-label="Duplicate brush preset"
-                      className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#e8ecf2]"
                     >
                       <Copy className="h-3 w-3" />
-                    </button>
+                    </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top">
                     <TooltipLabel label="Duplicate Preset" />
@@ -1141,14 +1777,16 @@ export const BrushSettingsPanel: React.FC<{
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="iconXs"
                       onClick={() => deleteBrushPreset(activePreset.id)}
                       aria-label="Delete brush preset"
-                      className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#21252c] text-[#98a2b1] hover:text-[#fca5a5]"
+                      className="hover:border-[#7f1d1d] hover:bg-[#3b1c1c] hover:text-[#fca5a5]"
                     >
                       <Trash2 className="h-3 w-3" />
-                    </button>
+                    </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top">
                     <TooltipLabel label="Delete Preset" />

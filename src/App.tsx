@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Toolbar } from './components/Toolbar';
 import { SkinViewport } from './components/SkinViewport';
 import { TextureEditor } from './components/TextureEditor';
@@ -8,19 +8,32 @@ import { ImportSkinDialog } from './components/ImportSkinDialog';
 import { ExportDialog } from './components/ExportDialog';
 import { SaveProjectAsDialog } from './components/SaveProjectAsDialog';
 import { UnsavedChangesDialog } from './components/UnsavedChangesDialog';
+import { RecentProjectsDialog } from './components/RecentProjectsDialog';
+import { ColorAdjustDialog } from './components/ColorAdjustDialog';
+import { RecoveryDialog } from './components/RecoveryDialog';
 import { TooltipProvider } from './components/ui/tooltip';
 import {
   triggerKsspDownload,
   type ProjectEditorSettings,
 } from './engine/projectFormat';
+import {
+  clearAutosaveSession,
+  loadAutosaveSession,
+  renderBufferThumbnailDataUrl,
+  saveAutosaveSession,
+  upsertRecentProject,
+  type StoredProjectRecord,
+} from './engine/projectStorage';
+import { getSkinHeight } from './engine/SkinTexture';
 import { useEditorStore } from './stores/editorStore';
-import { useSkinStore } from './stores/skinStore';
+import { getCompositeBuffer, useSkinStore } from './stores/skinStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { cn } from './lib/utils';
 
 type PendingDiscardAction =
   | { kind: 'new-project' }
-  | { kind: 'open-file'; file: File };
+  | { kind: 'open-file'; file: File }
+  | { kind: 'open-recent'; record: StoredProjectRecord };
 
 function collectEditorSettings(): ProjectEditorSettings {
   const ed = useEditorStore.getState();
@@ -72,19 +85,113 @@ function applyEditorSettings(settings: ProjectEditorSettings | undefined): void 
   }
 }
 
+function buildSnapshotPayload(hasUnsavedOverride?: boolean) {
+  const skinState = useSkinStore.getState();
+  const ksspBytes = skinState.saveProjectKssp(collectEditorSettings());
+  const composite = getCompositeBuffer();
+  const height = getSkinHeight(skinState.format);
+  const thumbnailDataUrl = renderBufferThumbnailDataUrl(composite, 64, height);
+  return {
+    id: skinState.projectId,
+    name: skinState.skinName || 'Untitled Skin',
+    model: skinState.model,
+    skinFormat: skinState.format,
+    layerCount: skinState.layers.length,
+    updatedAt: Date.now(),
+    hasUnsavedChanges: hasUnsavedOverride ?? skinState.hasUnsavedChanges,
+    thumbnailDataUrl,
+    ksspBytes,
+  };
+}
+
 export default function App() {
   const layout = useEditorStore((s) => s.layout);
   const showLayerPanel = useEditorStore((s) => s.showLayerPanel);
   const setShowNewSkinDialog = useEditorStore((s) => s.setShowNewSkinDialog);
   const setShowImportDialog = useEditorStore((s) => s.setShowImportDialog);
   const setShowExportDialog = useEditorStore((s) => s.setShowExportDialog);
+  const showRecentProjectsDialog = useEditorStore((s) => s.showRecentProjectsDialog);
+  const setShowRecentProjectsDialog = useEditorStore((s) => s.setShowRecentProjectsDialog);
+  const showColorAdjustDialog = useEditorStore((s) => s.showColorAdjustDialog);
+  const setShowColorAdjustDialog = useEditorStore((s) => s.setShowColorAdjustDialog);
   const toast = useEditorStore((s) => s.toast);
   const showToast = useEditorStore((s) => s.showToast);
 
+  const projectId = useSkinStore((s) => s.projectId);
   const skinName = useSkinStore((s) => s.skinName);
+  const hasUnsavedChanges = useSkinStore((s) => s.hasUnsavedChanges);
+  const textureVersion = useSkinStore((s) => s.textureVersion);
 
   const [showSaveAs, setShowSaveAs] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingDiscardAction | null>(null);
+  const [recoverySnapshot, setRecoverySnapshot] = useState<StoredProjectRecord | null>(null);
+  const recoveryCheckedRef = useRef(false);
+  const autosaveTimerRef = useRef<number | null>(null);
+  const suppressAutosaveRef = useRef(false);
+
+  // Check IndexedDB once on startup for an unsaved autosave snapshot
+  useEffect(() => {
+    if (recoveryCheckedRef.current) return;
+    recoveryCheckedRef.current = true;
+    void (async () => {
+      const res = await loadAutosaveSession();
+      if (res.ok && res.data && res.data.hasUnsavedChanges) {
+        setRecoverySnapshot(res.data);
+      }
+    })();
+  }, []);
+
+  // Persist current dirty session immediately (used on visibilitychange / pagehide)
+  const flushAutosaveNow = useCallback(() => {
+    if (suppressAutosaveRef.current) return;
+    if (!useSkinStore.getState().hasUnsavedChanges) return;
+    try {
+      const payload = buildSnapshotPayload(true);
+      void saveAutosaveSession(payload);
+      void upsertRecentProject(payload);
+    } catch {
+      // Ignore transient serialization or storage errors during background flush
+    }
+  }, []);
+
+  // Debounced autosave (~1.2s after edits when hasUnsavedChanges is true)
+  useEffect(() => {
+    if (recoverySnapshot !== null || suppressAutosaveRef.current) return;
+    if (!hasUnsavedChanges) return;
+
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+    }
+    autosaveTimerRef.current = window.setTimeout(() => {
+      autosaveTimerRef.current = null;
+      flushAutosaveNow();
+    }, 1200);
+
+    return () => {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+    };
+  }, [hasUnsavedChanges, textureVersion, skinName, recoverySnapshot, flushAutosaveNow]);
+
+  // Flush unsaved edits immediately when tab hides or closes
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushAutosaveNow();
+      }
+    };
+    const onPageHide = () => {
+      flushAutosaveNow();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushAutosaveNow]);
 
   const triggerImport = useCallback(() => {
     setShowImportDialog(true);
@@ -104,6 +211,20 @@ export default function App() {
         const archive = skinState.saveProjectKssp(collectEditorSettings());
         const fileName = triggerKsspDownload(archive, targetName);
         skinState.markSaved();
+        void clearAutosaveSession();
+        const composite = getCompositeBuffer();
+        const height = getSkinHeight(skinState.format);
+        void upsertRecentProject({
+          id: skinState.projectId,
+          name: targetName || 'Untitled Skin',
+          model: skinState.model,
+          skinFormat: skinState.format,
+          layerCount: skinState.layers.length,
+          updatedAt: Date.now(),
+          hasUnsavedChanges: false,
+          thumbnailDataUrl: renderBufferThumbnailDataUrl(composite, 64, height),
+          ksspBytes: archive,
+        });
         showToast(`Saved "${fileName}"`, 'success');
         return true;
       } catch (err) {
@@ -118,12 +239,33 @@ export default function App() {
     saveKsspWithName(useSkinStore.getState().skinName || 'Untitled Skin');
   }, [saveKsspWithName]);
 
+  const executeOpenRecord = useCallback(
+    (record: StoredProjectRecord, toastPrefix: string, preserveDirty = false) => {
+      try {
+        suppressAutosaveRef.current = true;
+        const loaded = useSkinStore.getState().loadProjectBytes(record.ksspBytes);
+        useSkinStore.getState().setProjectId(record.id);
+        if (preserveDirty && record.hasUnsavedChanges) {
+          useSkinStore.setState({ hasUnsavedChanges: true });
+        }
+        applyEditorSettings(loaded.editorSettings);
+        showToast(`${toastPrefix} "${loaded.skinName}"`, 'success');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to load stored project', 'error');
+      } finally {
+        suppressAutosaveRef.current = false;
+      }
+    },
+    [showToast],
+  );
+
   const executeOpenFile = useCallback(
     async (file: File) => {
       try {
         const arrayBuf = await file.arrayBuffer();
         const loaded = useSkinStore.getState().loadProjectBytes(new Uint8Array(arrayBuf));
         applyEditorSettings(loaded.editorSettings);
+        void clearAutosaveSession();
         if (loaded.migratedFromLegacy) {
           showToast(
             `Migrated legacy "${loaded.skinName}" — save as .kssp to keep the new format`,
@@ -158,15 +300,29 @@ export default function App() {
     [executeOpenFile],
   );
 
+  const handleOpenRecentRecord = useCallback(
+    (record: StoredProjectRecord) => {
+      if (useSkinStore.getState().hasUnsavedChanges) {
+        setPendingAction({ kind: 'open-recent', record });
+        return;
+      }
+      executeOpenRecord(record, 'Opened');
+    },
+    [executeOpenRecord],
+  );
+
   const runPendingAction = useCallback(
     (action: PendingDiscardAction) => {
       if (action.kind === 'new-project') {
+        void clearAutosaveSession();
         setShowNewSkinDialog(true);
-      } else {
+      } else if (action.kind === 'open-file') {
         void executeOpenFile(action.file);
+      } else {
+        executeOpenRecord(action.record, 'Opened');
       }
     },
-    [executeOpenFile, setShowNewSkinDialog],
+    [executeOpenFile, executeOpenRecord, setShowNewSkinDialog],
   );
 
   useKeyboardShortcuts({
@@ -185,6 +341,7 @@ export default function App() {
           onSaveProject={handleSaveProject}
           onSaveProjectAs={() => setShowSaveAs(true)}
           onOpenProjectFile={handleOpenProjectFile}
+          onRecentProjectsClick={() => setShowRecentProjectsDialog(true)}
         />
 
         {/* Dual Contextual Workspace + Docked Photoshop-Style Layer Panel */}
@@ -220,7 +377,7 @@ export default function App() {
               role="status"
               aria-live="polite"
               className={cn(
-                'pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md border px-3 py-1.5 text-xs font-medium shadow-xl',
+                'pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-none border px-3 py-1.5 text-xs font-medium shadow-xl',
                 toast.tone === 'success' && 'border-[#84cc16]/50 bg-[#1a2216] text-[#bef264]',
                 toast.tone === 'error' && 'border-[#ef4444]/50 bg-[#2a1717] text-[#fca5a5]',
                 toast.tone === 'neutral' && 'border-[#323945] bg-[#191c21] text-[#e8ecf2]',
@@ -235,6 +392,27 @@ export default function App() {
         <NewSkinDialog />
         <ImportSkinDialog />
         <ExportDialog />
+        <RecentProjectsDialog
+          open={showRecentProjectsDialog}
+          currentProjectId={projectId}
+          onOpenChange={setShowRecentProjectsDialog}
+          onOpenProject={handleOpenRecentRecord}
+        />
+        <ColorAdjustDialog
+          open={showColorAdjustDialog}
+          onOpenChange={setShowColorAdjustDialog}
+        />
+        <RecoveryDialog
+          snapshot={recoverySnapshot}
+          onRestore={(snap) => {
+            setRecoverySnapshot(null);
+            executeOpenRecord(snap, 'Restored', true);
+          }}
+          onDiscard={() => {
+            setRecoverySnapshot(null);
+            void clearAutosaveSession();
+          }}
+        />
         <SaveProjectAsDialog
           open={showSaveAs}
           defaultName={skinName}
@@ -247,7 +425,9 @@ export default function App() {
           actionLabel={
             pendingAction?.kind === 'open-file'
               ? `open "${pendingAction.file.name}"`
-              : 'create a new project'
+              : pendingAction?.kind === 'open-recent'
+                ? `open "${pendingAction.record.name}"`
+                : 'create a new project'
           }
           onCancel={() => setPendingAction(null)}
           onDiscard={() => {

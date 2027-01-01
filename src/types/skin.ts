@@ -36,7 +36,12 @@ export type ToolId =
   | 'replaceColor'
   | 'gradient'
   | 'smudge'
-  | 'noise';
+  | 'noise'
+  | 'outline'
+  | 'cluster'
+  | 'edgeHighlight'
+  | 'scatter'
+  | 'paletteRemap';
 
 export type BlendBrushMode = 'normal' | 'smooth' | 'colorMix' | 'softenEdges';
 
@@ -56,7 +61,46 @@ export type CloneOrientationMode =
 
 export type DitherPatternId = 'checkerboard' | 'density25' | 'density50' | 'density75' | 'custom';
 
-export type TexturePatternId = 'bricks' | 'weave' | 'scales' | 'bark' | 'dots' | 'custom';
+export type TexturePatternId =
+  | 'stripes'
+  | 'checkerboard'
+  | 'dots'
+  | 'crosses'
+  | 'diamond'
+  | 'bricks'
+  | 'weave'
+  | 'scales'
+  | 'bark'
+  | 'custom';
+
+export interface TextureCustomStamp {
+  width: number;
+  height: number;
+  /** Flat RGBA byte array (width * height * 4) preserving transparency */
+  pixels: number[];
+}
+
+export type OutlinePlacement = 'inside' | 'outside' | 'centered';
+
+export type ClusterShapeId = 'square' | 'diagonal' | 'stepped' | 'diamond' | 'cross' | 'custom';
+
+export type EdgeHighlightMode = 'inner' | 'outer';
+
+export type EdgeHighlightDirection =
+  | 'all'
+  | 'top'
+  | 'bottom'
+  | 'left'
+  | 'right'
+  | 'topLeft'
+  | 'topRight';
+
+export interface PaletteRemapRule {
+  id: string;
+  source: string;
+  target: string;
+  enabled: boolean;
+}
 
 export type GradientType = 'linear' | 'radial';
 
@@ -130,6 +174,8 @@ export type CharacterPose =
   | 'relaxed'
   | 'tpose'
   | 'apose';
+
+export type AnimationMode = 'none' | 'idle' | 'walk' | 'run';
 
 export interface UVRect {
   x: number;
@@ -338,10 +384,44 @@ export interface ToolSettings {
   ditherPattern: DitherPatternId;
   ditherCustomMatrix: number[]; // 4x4 (16 entries of 0 | 1)
 
-  // Texture brush
+  // Texture / Pattern Stamp brush
   texturePattern: TexturePatternId;
   textureScale: number;         // 1 to 3
+  textureFlipH: boolean;
+  textureFlipV: boolean;
   textureCustomMatrix: number[]; // 5x5 (25 entries of 0 | 1)
+  textureCustomStamp: TextureCustomStamp | null;
+
+  // Outline brush
+  outlineUseFg: boolean;
+  outlineColor: string;
+  outlineThickness: number;     // 1 to 3
+  outlinePlacement: OutlinePlacement;
+  outlineAlphaThreshold: number; // 1 to 255
+
+  // Cluster brush
+  clusterShape: ClusterShapeId;
+  clusterSize: number;          // 2 to 7
+  clusterCustomMatrix: number[]; // 5x5 (25 entries of 0 | 1)
+
+  // Edge Highlight brush
+  edgeHighlightMode: EdgeHighlightMode;
+  edgeHighlightDirection: EdgeHighlightDirection;
+  edgeHighlightIntensity: number; // 0.05 to 1
+  edgeHighlightThreshold: number; // 10 to 200
+
+  // Pixel Scatter brush
+  scatterDensity: number;        // 0.1 to 1
+  scatterSpacing: number;        // 1 to 6
+  scatterFragmentSize: 1 | 2 | 3;
+  scatterRandomness: number;     // 0 to 1
+  scatterColorVariation: number; // 0 to 1
+  scatterSeed: number;
+
+  // Palette Remap brush
+  paletteRemapRules: PaletteRemapRule[];
+  paletteRemapTolerance: number; // 0 to 100
+  paletteRemapPreserveLuminance: boolean;
 
   // Selection & Fill brush
   selectionShape: SelectionShapeMode;

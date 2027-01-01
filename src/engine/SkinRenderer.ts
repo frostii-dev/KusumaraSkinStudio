@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
+  AnimationMode,
   BodyPartId,
   BodyPartVisibility,
   CameraViewPreset,
@@ -16,6 +17,11 @@ import type {
   ViewportInteractionMode,
   ViewportSettings,
 } from '../types/skin';
+import {
+  computeTransitionBlendAlpha,
+  sampleAnimationRig,
+  TURNTABLE_RAD_PER_SEC,
+} from './animations';
 import {
   ALL_FACES,
   ATLAS_SIZE,
@@ -40,6 +46,11 @@ import {
   getPosePreset,
   type Vec3,
 } from './poses';
+import {
+  type HoverSurfaceTarget,
+  normalizeOpaqueHex,
+  resolve3dHitTo2dPixel,
+} from './hoverSync';
 
 export interface PickResult {
   x: number;
@@ -51,6 +62,7 @@ export interface PickResult {
   localY: number;
   slotW: number;
   slotH: number;
+  sourceFaceRect?: { x: number; y: number; w: number; h: number };
   localPoint: [number, number, number];
   boxDims: [number, number, number];
   worldPoint: [number, number, number];
@@ -388,10 +400,42 @@ export class SkinRenderer {
   private targetRootY = 0;
   private readonly _tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
+  private animationMode: AnimationMode = 'none';
+  private animationPlaying = true;
+  private animationSpeed = 1;
+  private animationTimeSec = 0;
+  private turntableEnabled = false;
+  private turntableSuspended = false;
+  private lastAnimTickMs = 0;
+  private animBlendActive = false;
+  private animBlendElapsedSec = 0;
+  private readonly animBlendFromQuats = {
+    upperBody: new THREE.Quaternion(),
+    head: new THREE.Quaternion(),
+    rightArm: new THREE.Quaternion(),
+    leftArm: new THREE.Quaternion(),
+    rightLeg: new THREE.Quaternion(),
+    leftLeg: new THREE.Quaternion(),
+  };
+  private readonly animBlendFromRightArmPos = new THREE.Vector3();
+  private readonly animBlendFromLeftArmPos = new THREE.Vector3();
+  private animBlendFromRootY = 0;
+  private readonly _animTargetQuats = {
+    upperBody: new THREE.Quaternion(),
+    head: new THREE.Quaternion(),
+    rightArm: new THREE.Quaternion(),
+    leftArm: new THREE.Quaternion(),
+    rightLeg: new THREE.Quaternion(),
+    leftLeg: new THREE.Quaternion(),
+  };
+  private readonly _animTargetRightArmPos = new THREE.Vector3();
+  private readonly _animTargetLeftArmPos = new THREE.Vector3();
+
   private renderBusy = false;
   private renderDirty = false;
   private frameId = 0;
   private disposed = false;
+  private lastRootYAttr = '';
 
   // Camera transition state
   private cameraTransitionActive = false;
@@ -612,11 +656,12 @@ export class SkinRenderer {
     const fillGeo = new THREE.PlaneGeometry(1, 1);
     this.cursorFillMat = new THREE.MeshBasicMaterial({
       color: 0xa3e635,
-      transparent: true,
-      opacity: 0.24,
+      transparent: false,
+      opacity: 1,
       depthTest: true,
-      depthWrite: false,
+      depthWrite: true,
       side: THREE.FrontSide,
+      toneMapped: false,
     });
     this.cursorFill = new THREE.Mesh(fillGeo, this.cursorFillMat);
     this.cursorGroup.add(this.cursorFill);
@@ -630,21 +675,23 @@ export class SkinRenderer {
     const outlineGeo = new THREE.BufferGeometry().setFromPoints(outlinePts);
     this.cursorOutlineMat = new THREE.LineBasicMaterial({
       color: 0xf8fafc,
-      transparent: true,
-      opacity: 0.92,
+      transparent: false,
+      opacity: 1,
       depthTest: true,
-      depthWrite: false,
+      depthWrite: true,
+      toneMapped: false,
     });
     this.cursorOutline = new THREE.LineLoop(outlineGeo, this.cursorOutlineMat);
     this.cursorGroup.add(this.cursorOutline);
 
     const gridGeo = new THREE.BufferGeometry();
     this.cursorGridMat = new THREE.LineBasicMaterial({
-      color: 0xf8fafc,
+      color: 0x0b0e14,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.45,
       depthTest: true,
       depthWrite: false,
+      toneMapped: false,
     });
     this.cursorGrid = new THREE.LineSegments(gridGeo, this.cursorGridMat);
     this.cursorGrid.visible = false;
@@ -685,6 +732,7 @@ export class SkinRenderer {
 
     this.rebuildCharacterMeshes();
     this.setPoseTargets(this.currentPose, true);
+    this.syncRootYDebugAttr();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -749,7 +797,8 @@ export class SkinRenderer {
     const armOffsetX = (4 + armW / 2) * PX;
     const armPivotY = getArmPivotYPx(model);
     const armOffsetY = getArmMeshOffsetYPx(model) * PX;
-    const preset = getPosePreset(this.currentPose);
+    const effectivePoseId = this.animationMode === 'none' ? this.currentPose : DEFAULT_POSE_ID;
+    const preset = getPosePreset(effectivePoseId);
     const raOff = preset.rightArmOffset ?? [0, 0, 0];
     const laOff = preset.leftArmOffset ?? [0, 0, 0];
     this.targetRightArmPos.set(
@@ -1069,7 +1118,10 @@ export class SkinRenderer {
 
     if (settings.pose !== this.currentPose) {
       this.currentPose = settings.pose;
-      this.setPoseTargets(settings.pose, this.isSoftwareGl);
+      // When animation is active, the animation rig owns all joint transforms
+      if (this.animationMode === 'none') {
+        this.setPoseTargets(settings.pose, this.isSoftwareGl);
+      }
     }
 
     const allowShadowDisc = this.currentLightingPreset !== 'flat';
@@ -1232,6 +1284,169 @@ export class SkinRenderer {
     }
   }
 
+  private captureAnimBlendOrigin(): void {
+    this.animBlendFromQuats.upperBody.copy(this.upperBodyGroup.quaternion);
+    this.animBlendFromQuats.head.copy(this.headGroup.quaternion);
+    this.animBlendFromQuats.rightArm.copy(this.rightArmGroup.quaternion);
+    this.animBlendFromQuats.leftArm.copy(this.leftArmGroup.quaternion);
+    this.animBlendFromQuats.rightLeg.copy(this.rightLegGroup.quaternion);
+    this.animBlendFromQuats.leftLeg.copy(this.leftLegGroup.quaternion);
+    this.animBlendFromRightArmPos.copy(this.rightArmGroup.position);
+    this.animBlendFromLeftArmPos.copy(this.leftArmGroup.position);
+    this.animBlendFromRootY = this.characterRoot.position.y;
+  }
+
+  private applyAnimationSample(timeSec: number, blendAlpha = 1): void {
+    const sample = sampleAnimationRig(this.animationMode, timeSec);
+    if (!sample) return;
+
+    const armW = this.currentModel === 'slim' ? 3 : 4;
+    const armOffsetX = (4 + armW / 2) * PX;
+    const armPivotY = getArmPivotYPx(this.currentModel) * PX;
+
+    this.degToQuat(
+      [sample.upperBody.rx, sample.upperBody.ry, sample.upperBody.rz],
+      this._animTargetQuats.upperBody,
+    );
+    this.degToQuat(
+      [sample.head.rx, sample.head.ry, sample.head.rz],
+      this._animTargetQuats.head,
+    );
+    this.degToQuat(
+      [sample.rightArm.rx, sample.rightArm.ry, sample.rightArm.rz],
+      this._animTargetQuats.rightArm,
+    );
+    this.degToQuat(
+      [sample.leftArm.rx, sample.leftArm.ry, sample.leftArm.rz],
+      this._animTargetQuats.leftArm,
+    );
+    this.degToQuat(
+      [sample.rightLeg.rx, sample.rightLeg.ry, sample.rightLeg.rz],
+      this._animTargetQuats.rightLeg,
+    );
+    this.degToQuat(
+      [sample.leftLeg.rx, sample.leftLeg.ry, sample.leftLeg.rz],
+      this._animTargetQuats.leftLeg,
+    );
+
+    this._animTargetRightArmPos.set(-armOffsetX, armPivotY, 0);
+    this._animTargetLeftArmPos.set(armOffsetX, armPivotY, 0);
+    const isIdle = this.animationMode === 'idle';
+    const targetRootY = isIdle ? 0 : sample.bodyBobY * PX;
+
+    if (blendAlpha >= 1) {
+      this.upperBodyGroup.quaternion.copy(this._animTargetQuats.upperBody);
+      this.headGroup.quaternion.copy(this._animTargetQuats.head);
+      this.rightArmGroup.quaternion.copy(this._animTargetQuats.rightArm);
+      this.leftArmGroup.quaternion.copy(this._animTargetQuats.leftArm);
+      this.rightLegGroup.quaternion.copy(this._animTargetQuats.rightLeg);
+      this.leftLegGroup.quaternion.copy(this._animTargetQuats.leftLeg);
+      this.rightArmGroup.position.copy(this._animTargetRightArmPos);
+      this.leftArmGroup.position.copy(this._animTargetLeftArmPos);
+      this.characterRoot.position.y = targetRootY;
+    } else {
+      const a = Math.max(0, blendAlpha);
+      this.upperBodyGroup.quaternion
+        .copy(this.animBlendFromQuats.upperBody)
+        .slerp(this._animTargetQuats.upperBody, a);
+      this.headGroup.quaternion
+        .copy(this.animBlendFromQuats.head)
+        .slerp(this._animTargetQuats.head, a);
+      this.rightArmGroup.quaternion
+        .copy(this.animBlendFromQuats.rightArm)
+        .slerp(this._animTargetQuats.rightArm, a);
+      this.leftArmGroup.quaternion
+        .copy(this.animBlendFromQuats.leftArm)
+        .slerp(this._animTargetQuats.leftArm, a);
+      this.rightLegGroup.quaternion
+        .copy(this.animBlendFromQuats.rightLeg)
+        .slerp(this._animTargetQuats.rightLeg, a);
+      this.leftLegGroup.quaternion
+        .copy(this.animBlendFromQuats.leftLeg)
+        .slerp(this._animTargetQuats.leftLeg, a);
+      this.rightArmGroup.position
+        .copy(this.animBlendFromRightArmPos)
+        .lerp(this._animTargetRightArmPos, a);
+      this.leftArmGroup.position
+        .copy(this.animBlendFromLeftArmPos)
+        .lerp(this._animTargetLeftArmPos, a);
+      // Idle animation locks root Y to constant ground plane height (no vertical interpolation/bob)
+      this.characterRoot.position.y = isIdle
+        ? 0
+        : this.animBlendFromRootY + (targetRootY - this.animBlendFromRootY) * a;
+    }
+
+    this.characterRoot.updateMatrixWorld(true);
+    this.syncRootYDebugAttr();
+  }
+
+  private syncRootYDebugAttr(): void {
+    const val = (this.characterRoot.position.y || 0).toFixed(6);
+    if (val !== this.lastRootYAttr) {
+      this.lastRootYAttr = val;
+      this.renderer.domElement.dataset.rootY = val;
+    }
+  }
+
+  public setAnimationState(
+    mode: AnimationMode,
+    playing: boolean,
+    speed: number,
+    turntable: boolean,
+  ): void {
+    const modeChanged = mode !== this.animationMode;
+    const turntableTurnedOff = this.turntableEnabled && !turntable;
+    this.animationMode = mode;
+    this.animationPlaying = playing;
+    this.animationSpeed = Math.max(0.25, Math.min(3, speed));
+    this.turntableEnabled = turntable;
+
+    if (modeChanged) {
+      this.animationTimeSec = 0;
+      if (mode === 'none') {
+        this.animBlendActive = false;
+        this.setPoseTargets(this.currentPose, this.isSoftwareGl);
+      } else {
+        this.poseTransitionActive = false;
+        if (mode === 'idle') {
+          // Ensure idle begins planted cleanly on the ground plane with zero inherited root Y offset
+          this.characterRoot.position.y = 0;
+          this.animBlendFromRootY = 0;
+          this.characterRoot.updateMatrixWorld(true);
+          this.syncRootYDebugAttr();
+        }
+        if (this.isSoftwareGl) {
+          this.animBlendActive = false;
+          this.applyAnimationSample(0, 1);
+        } else {
+          this.captureAnimBlendOrigin();
+          if (mode === 'idle') {
+            this.animBlendFromRootY = 0;
+          }
+          this.animBlendActive = true;
+          this.animBlendElapsedSec = 0;
+        }
+      }
+    }
+
+    if (turntableTurnedOff) {
+      this.characterRoot.rotation.y = 0;
+      this.characterRoot.updateMatrixWorld(true);
+    }
+
+    this.lastAnimTickMs = performance.now();
+    this.requestRender();
+  }
+
+  public setTurntableSuspended(suspended: boolean): void {
+    if (this.turntableSuspended === suspended) return;
+    this.turntableSuspended = suspended;
+    this.lastAnimTickMs = performance.now();
+    if (!suspended && this.turntableEnabled) {
+      this.requestRender();
+    }
+  }
+
   public setCameraPreset(preset: CameraViewPreset): void {
     _targetLookAt.set(0, 0.92, 0);
     switch (preset) {
@@ -1381,6 +1596,7 @@ export class SkinRenderer {
     clientX: number,
     clientY: number,
     preferActive: boolean,
+    allowLegacyMirror = false,
   ): { pick: PickResult; mesh: THREE.Mesh; localX: number; localY: number; slotW: number; slotH: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -1435,18 +1651,42 @@ export class SkinRenderer {
       if (!slot) continue;
 
       const pixel = atlasUvToSkinPixel(layout, part, face, hit.uv.x, hit.uv.y);
-      if (!pixel || pixel.y >= maxY) continue;
+      if (!pixel) continue;
 
-      // For eyedropper across both visible layers, skip completely transparent outer pixels
+      const localX = pixel.x - slot.srcX;
+      const localY = pixel.y - slot.srcY;
+
+      let outX = pixel.x;
+      let outY = pixel.y;
+      let sourceFaceRect: { x: number; y: number; w: number; h: number } | undefined;
+
+      if (pixel.y >= maxY) {
+        if (!allowLegacyMirror) continue;
+        const resolved = resolve3dHitTo2dPixel(
+          part,
+          layer,
+          face,
+          localX,
+          localY,
+          this.currentModel,
+          this.currentFormat,
+        );
+        if (!resolved) continue;
+        outX = resolved.x;
+        outY = resolved.y;
+        sourceFaceRect = resolved.faceRect;
+      } else {
+        sourceFaceRect = { x: slot.srcX, y: slot.srcY, w: slot.w, h: slot.h };
+      }
+
+      // For non-preferActive picks (eyedropper / Orbit hover across both visible layers),
+      // skip completely transparent outer pixels so empty hat areas fall through to the inner head.
       if (!preferActive && layer === 'outer' && this.lastOuterAlphaBuffer) {
         const aIdx = (pixel.y * 64 + pixel.x) * 4 + 3;
         if (this.lastOuterAlphaBuffer[aIdx] === 0 && hits.length > 1) {
           continue;
         }
       }
-
-      const localX = pixel.x - slot.srcX;
-      const localY = pixel.y - slot.srcY;
 
       const dims = getPartDimensions(part, this.currentModel);
       const inflatePx =
@@ -1469,8 +1709,8 @@ export class SkinRenderer {
 
       return {
         pick: {
-          x: pixel.x,
-          y: pixel.y,
+          x: outX,
+          y: outY,
           part,
           layer,
           face,
@@ -1478,6 +1718,7 @@ export class SkinRenderer {
           localY,
           slotW: slot.w,
           slotH: slot.h,
+          sourceFaceRect,
           localPoint: [_localPt.x, _localPt.y, _localPt.z],
           boxDims: [boxW, boxH, boxD],
           worldPoint: [hit.point.x, hit.point.y, hit.point.z],
@@ -1496,7 +1737,7 @@ export class SkinRenderer {
   }
 
   public pickPixel(clientX: number, clientY: number, preferActive = true): PickResult | null {
-    const res = this.raycastPixel(clientX, clientY, preferActive);
+    const res = this.raycastPixel(clientX, clientY, preferActive, false);
     return res ? res.pick : null;
   }
 
@@ -1527,26 +1768,25 @@ export class SkinRenderer {
     this.cursorGrid.visible = true;
   }
 
-  /**
-   * Raycasts the cursor and aligns the flat texel-sized surface highlight directly onto
-   * the exact pixel(s) of the intersected Minecraft body part face.
-   */
-  public updateHoverCursor(
-    clientX: number,
-    clientY: number,
+  private positionCursorOnSurface(
+    part: BodyPartId,
+    layer: LayerId,
+    face: FaceId,
+    localX: number,
+    localY: number,
+    slotW: number,
+    slotH: number,
     opts: HoverCursorOptions,
-  ): PickResult | null {
-    const preferActive = opts.toolMode !== 'eyedropper';
-    const res = this.raycastPixel(clientX, clientY, preferActive);
-    if (!res) {
-      this.hideHoverMarker();
-      return null;
+  ): boolean {
+    const mesh =
+      layer === 'outer' ? this.outerMeshes.get(part) : this.baseMeshes.get(part);
+    if (!mesh || !mesh.visible) {
+      return false;
     }
 
-    const { pick, mesh, localX, localY, slotW, slotH } = res;
-    const dims = getPartDimensions(pick.part, this.currentModel);
+    const dims = getPartDimensions(part, this.currentModel);
     const inflatePx =
-      pick.layer === 'outer' ? OUTER_INFLATE_PX[pick.part] + this.currentInflation * 0.5 : 0;
+      layer === 'outer' ? OUTER_INFLATE_PX[part] + this.currentInflation * 0.5 : 0;
     const boxW = (dims.width + inflatePx * 2) * PX;
     const boxH = (dims.height + inflatePx * 2) * PX;
     const boxD = (dims.depth + inflatePx * 2) * PX;
@@ -1556,13 +1796,13 @@ export class SkinRenderer {
       boxW,
       boxH,
       boxD,
-      pick.face,
+      face,
       slotW,
       slotH,
       localX,
       localY,
       effectiveSize,
-      0.0025,
+      0.003,
     );
 
     if (this.cursorGroup.parent !== mesh) {
@@ -1578,37 +1818,111 @@ export class SkinRenderer {
     this.cursorGroup.quaternion.setFromRotationMatrix(_basisMatrix);
     this.cursorGroup.scale.set(overlay.width, overlay.height, 1);
 
-    if (opts.toolMode === 'erase') {
-      this.cursorFillMat.color.setHex(0xf87171);
-      this.cursorFillMat.opacity = 0.28;
-      this.cursorOutlineMat.color.setHex(0xfca5a5);
-    } else if (opts.toolMode === 'eyedropper') {
-      this.cursorFillMat.color.setHex(0xffffff);
-      this.cursorFillMat.opacity = 0.14;
+    // Fully opaque 3D highlight consistent with 2D brush cursor preview
+    this.cursorFillMat.opacity = 1;
+    this.cursorOutlineMat.opacity = 1;
+
+    if (opts.toolMode === 'eyedropper') {
+      this.cursorFill.visible = false;
+      this.cursorOutlineMat.color.setHex(0xf8fafc);
+    } else if (opts.toolMode === 'erase') {
+      this.cursorFill.visible = true;
+      this.cursorFillMat.color.setHex(0xef4444);
       this.cursorOutlineMat.color.setHex(0xf8fafc);
     } else if (opts.tool === 'clone') {
+      this.cursorFill.visible = true;
       this.cursorFillMat.color.setHex(0x38bdf8);
-      this.cursorFillMat.opacity = 0.25;
-      this.cursorOutlineMat.color.setHex(0x7dd3fc);
-    } else if (opts.tool === 'blend' || opts.tool === 'smudge') {
-      this.cursorFillMat.color.setHex(0x60a5fa);
-      this.cursorFillMat.opacity = 0.24;
-      this.cursorOutlineMat.color.setHex(0xbae6fd);
-    } else if (opts.tool === 'shading') {
-      this.cursorFillMat.color.setHex(0xfbbf24);
-      this.cursorFillMat.opacity = 0.22;
-      this.cursorOutlineMat.color.setHex(0xfde68a);
-    } else {
-      this.cursorFillMat.color.set(opts.colorHex);
-      this.cursorFillMat.opacity = 0.34;
       this.cursorOutlineMat.color.setHex(0xf8fafc);
+    } else if (opts.tool === 'blend' || opts.tool === 'smudge') {
+      this.cursorFill.visible = true;
+      this.cursorFillMat.color.setHex(0x60a5fa);
+      this.cursorOutlineMat.color.setHex(0xf8fafc);
+    } else if (opts.tool === 'shading') {
+      this.cursorFill.visible = true;
+      this.cursorFillMat.color.setHex(0xfbbf24);
+      this.cursorOutlineMat.color.setHex(0x0b0e14);
+    } else if (opts.tool === 'select' || opts.tool === 'move') {
+      this.cursorFill.visible = true;
+      this.cursorFillMat.color.setHex(0xa3e635);
+      this.cursorOutlineMat.color.setHex(0x0b0e14);
+    } else {
+      this.cursorFill.visible = true;
+      const opaqueHex = normalizeOpaqueHex(opts.colorHex);
+      this.cursorFillMat.color.set(opaqueHex);
+      const lum =
+        0.299 * this.cursorFillMat.color.r +
+        0.587 * this.cursorFillMat.color.g +
+        0.114 * this.cursorFillMat.color.b;
+      this.cursorOutlineMat.color.setHex(lum > 0.68 ? 0x0b0e14 : 0xf8fafc);
     }
 
     this.rebuildCursorGrid(overlay.cols, overlay.rows);
     this.cursorGroup.visible = true;
     this.requestRender();
+    return true;
+  }
+
+  /**
+   * Raycasts the cursor and aligns the flat texel-sized surface highlight directly onto
+   * the exact pixel(s) of the intersected Minecraft body part face.
+   */
+  public updateHoverCursor(
+    clientX: number,
+    clientY: number,
+    opts: HoverCursorOptions,
+    preferActiveLayer = opts.toolMode !== 'eyedropper',
+  ): PickResult | null {
+    const res = this.raycastPixel(clientX, clientY, preferActiveLayer, true);
+    if (!res) {
+      this.hideHoverMarker();
+      return null;
+    }
+
+    const { pick, localX, localY, slotW, slotH } = res;
+    const shown = this.positionCursorOnSurface(
+      pick.part,
+      pick.layer,
+      pick.face,
+      localX,
+      localY,
+      slotW,
+      slotH,
+      opts,
+    );
+    if (!shown) {
+      this.hideHoverMarker();
+      return null;
+    }
 
     return pick;
+  }
+
+  /**
+   * Highlights the 3D surface pixel/footprint corresponding to a UV coordinate hovered on the 2D canvas.
+   * Respects visible parts and inner/outer visibility flags without mutating skin pixels or camera state.
+   */
+  public showHoverFromUvTargets(
+    targets: HoverSurfaceTarget[],
+    opts: HoverCursorOptions,
+  ): HoverSurfaceTarget | null {
+    for (const target of targets) {
+      if (
+        this.positionCursorOnSurface(
+          target.part,
+          target.layer,
+          target.face,
+          target.localX,
+          target.localY,
+          target.slotW,
+          target.slotH,
+          opts,
+        )
+      ) {
+        return target;
+      }
+    }
+    this.hideHoverMarker();
+    return null;
   }
 
   public setCloneSourceMarker(source: CloneSourcePoint | null): void {
@@ -1740,10 +2054,30 @@ export class SkinRenderer {
         }
       }
 
-      if (this.poseTransitionActive) {
-        const now = performance.now();
-        const dt = Math.min(0.08, (now - this.lastPoseTime) / 1000);
-        this.lastPoseTime = now;
+      const nowMs = performance.now();
+      const rawDt = this.lastAnimTickMs > 0 ? (nowMs - this.lastAnimTickMs) / 1000 : 0;
+      const animDt = Math.max(0, Math.min(0.1, rawDt));
+      this.lastAnimTickMs = nowMs;
+
+      if (this.animationMode !== 'none') {
+        if (this.animationPlaying) {
+          this.animationTimeSec += animDt * this.animationSpeed;
+          this.renderDirty = true;
+        }
+        let blendAlpha = 1;
+        if (this.animBlendActive) {
+          this.animBlendElapsedSec += animDt;
+          blendAlpha = computeTransitionBlendAlpha(this.animBlendElapsedSec);
+          if (blendAlpha >= 1) {
+            this.animBlendActive = false;
+          } else {
+            this.renderDirty = true;
+          }
+        }
+        this.applyAnimationSample(this.animationTimeSec, blendAlpha);
+      } else if (this.poseTransitionActive) {
+        const dt = Math.min(0.08, (nowMs - this.lastPoseTime) / 1000);
+        this.lastPoseTime = nowMs;
         const alpha = 1 - Math.exp(-12 * dt);
 
         this.upperBodyGroup.quaternion.slerp(this.targetPoseQuats.upperBody, alpha);
@@ -1787,6 +2121,14 @@ export class SkinRenderer {
         }
       }
 
+      if (this.turntableEnabled && !this.turntableSuspended) {
+        this.characterRoot.rotation.y =
+          (this.characterRoot.rotation.y + animDt * TURNTABLE_RAD_PER_SEC) % (Math.PI * 2);
+        this.characterRoot.updateMatrixWorld(true);
+        this.renderDirty = true;
+      }
+
+      this.syncRootYDebugAttr();
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
 

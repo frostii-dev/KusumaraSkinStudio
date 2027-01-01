@@ -21,6 +21,8 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import {
   SkinImportError,
   drawRawTexturePreview,
@@ -363,35 +365,31 @@ export const ImportSkinDialog: React.FC = () => {
         {!preview ? (
           <div className="min-w-0 space-y-3.5 pt-1">
             {/* Import Method Tabs */}
-            <div
+            <SegmentedGroup
               role="tablist"
               aria-label="Import skin method"
-              className="grid grid-cols-3 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-1"
+              className="grid grid-cols-3 gap-1 p-1"
             >
               {IMPORT_TABS.map((tab) => {
                 const selected = activeTab === tab.id;
                 return (
-                  <button
+                  <SegmentedButton
                     key={tab.id}
-                    type="button"
                     role="tab"
                     id={`import-tab-${tab.id}`}
+                    selected={selected}
+                    size="md"
                     aria-selected={selected}
                     aria-controls={`import-panel-${tab.id}`}
                     onClick={() => handleTabChange(tab.id)}
-                    className={cn(
-                      'flex h-8 items-center justify-center gap-1.5 rounded-[4px] px-2 text-[11px] font-medium transition-colors whitespace-nowrap',
-                      selected
-                        ? 'bg-[#262c36] text-[#a3e635]'
-                        : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                    )}
+                    className="h-8 px-2 text-[11px]"
                   >
                     {tab.icon}
                     <span>{tab.label}</span>
-                  </button>
+                  </SegmentedButton>
                 );
               })}
-            </div>
+            </SegmentedGroup>
 
             {/* Tab 1: Local PNG Upload */}
             {activeTab === 'upload' && (
@@ -428,13 +426,13 @@ export const ImportSkinDialog: React.FC = () => {
                   }}
                   onDrop={handleDrop}
                   className={cn(
-                    'flex flex-col items-center justify-center gap-2.5 rounded-lg border border-dashed px-4 py-7 text-center transition-colors',
+                    'flex flex-col items-center justify-center gap-2.5 rounded-none border border-dashed px-4 py-7 text-center transition-colors',
                     isDragOver
                       ? 'border-[#84cc16] bg-[#1a2216]/70'
                       : 'border-[#333945] bg-[#121417] hover:border-[#495365]',
                   )}
                 >
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full border border-[#2b303a] bg-[#191c21] text-[#a3e635]">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-none border border-[#2b303a] bg-[#191c21] text-[#a3e635]">
                     <ImagePlus className="h-5 w-5" />
                   </div>
                   <div className="space-y-1">
@@ -471,7 +469,7 @@ export const ImportSkinDialog: React.FC = () => {
                 <label className="flex flex-col gap-1.5 text-[11px] text-[#8f98a6]">
                   Java Edition Username
                   <div className="flex gap-2">
-                    <input
+                    <Input
                       type="text"
                       value={usernameInput}
                       onChange={(e) => setUsernameInput(e.target.value)}
@@ -480,7 +478,7 @@ export const ImportSkinDialog: React.FC = () => {
                       autoComplete="off"
                       spellCheck={false}
                       disabled={isLoading}
-                      className="h-8 min-w-0 flex-1 rounded-md border border-[#2b303a] bg-[#121417] px-2.5 text-xs text-[#e8ecf2] placeholder:text-[#5c6675] focus:border-[#84cc16] focus:outline-none disabled:opacity-60"
+                      className="min-w-0 flex-1"
                     />
                     <Button type="submit" variant="default" size="sm" disabled={isLoading}>
                       {isLoading ? (
@@ -493,7 +491,7 @@ export const ImportSkinDialog: React.FC = () => {
                   </div>
                 </label>
 
-                <p className="rounded-md border border-[#2b303a] bg-[#14171c] px-2.5 py-2 text-[11px] leading-relaxed text-[#8f98a6]">
+                <p className="rounded-none border border-[#2b303a] bg-[#14171c] px-2.5 py-2 text-[11px] leading-relaxed text-[#8f98a6]">
                   Uses the Moonrise public skin API with MC-Heads fallback to retrieve the player&apos;s
                   original Java skin texture directly in your browser.
                 </p>
@@ -512,7 +510,7 @@ export const ImportSkinDialog: React.FC = () => {
                 <label className="flex flex-col gap-1.5 text-[11px] text-[#8f98a6]">
                   Direct Skin PNG URL
                   <div className="flex gap-2">
-                    <input
+                    <Input
                       type="url"
                       value={urlInput}
                       onChange={(e) => setUrlInput(e.target.value)}
@@ -520,7 +518,7 @@ export const ImportSkinDialog: React.FC = () => {
                       autoComplete="off"
                       spellCheck={false}
                       disabled={isLoading}
-                      className="h-8 min-w-0 flex-1 rounded-md border border-[#2b303a] bg-[#121417] px-2.5 font-[var(--font-mono)] text-[11px] text-[#e8ecf2] placeholder:text-[#5c6675] focus:border-[#84cc16] focus:outline-none disabled:opacity-60"
+                      className="min-w-0 flex-1 font-[var(--font-mono)] text-[11px]"
                     />
                     <Button type="submit" variant="default" size="sm" disabled={isLoading}>
                       {isLoading ? (
@@ -533,7 +531,7 @@ export const ImportSkinDialog: React.FC = () => {
                   </div>
                 </label>
 
-                <p className="rounded-md border border-[#2b303a] bg-[#14171c] px-2.5 py-2 text-[11px] leading-relaxed text-[#8f98a6]">
+                <p className="rounded-none border border-[#2b303a] bg-[#14171c] px-2.5 py-2 text-[11px] leading-relaxed text-[#8f98a6]">
                   Must point directly to a CORS-enabled 64×64 or 64×32 PNG file (for example, a
                   Mojang <span className="font-[var(--font-mono)] text-[#c5ccd7]">textures.minecraft.net</span>{' '}
                   link).
@@ -546,7 +544,7 @@ export const ImportSkinDialog: React.FC = () => {
               <div
                 role="status"
                 aria-live="polite"
-                className="flex items-center justify-between gap-2 rounded-md border border-[#2b303a] bg-[#14171c] px-3 py-2 text-xs text-[#c5ccd7]"
+                className="flex items-center justify-between gap-2 rounded-none border border-[#2b303a] bg-[#14171c] px-3 py-2 text-xs text-[#c5ccd7]"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#a3e635]" />
@@ -562,7 +560,7 @@ export const ImportSkinDialog: React.FC = () => {
             {errorMessage && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-[#ef4444]/40 bg-[#2a1717] px-3 py-2.5 text-[11px] leading-relaxed text-[#fca5a5]"
+                className="flex items-start gap-2 rounded-none border border-[#ef4444]/40 bg-[#2a1717] px-3 py-2.5 text-[11px] leading-relaxed text-[#fca5a5]"
               >
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
                 <span>{errorMessage}</span>
@@ -579,7 +577,7 @@ export const ImportSkinDialog: React.FC = () => {
           /* Confirmation Preview Stage */
           <div className="min-w-0 space-y-3.5 pt-1">
             {/* Source Header */}
-            <div className="flex min-w-0 items-center justify-between gap-2 overflow-hidden rounded-md border border-[#2b303a] bg-[#14171c] px-2.5 py-2">
+            <div className="flex min-w-0 items-center justify-between gap-2 overflow-hidden rounded-none border border-[#2b303a] bg-[#14171c] px-2.5 py-2">
               <div className="min-w-0 flex-1 overflow-hidden">
                 <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#a3e635]">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -608,7 +606,7 @@ export const ImportSkinDialog: React.FC = () => {
 
             {/* Dual Pixel-Crisp Canvases */}
             <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col items-center justify-center gap-1.5 rounded-md border border-[#2b303a] checkerboard-dark p-3">
+              <div className="flex flex-col items-center justify-center gap-1.5 rounded-none border border-[#2b303a] checkerboard-dark p-3">
                 <canvas
                   ref={frontCanvasRef}
                   width={64}
@@ -621,7 +619,7 @@ export const ImportSkinDialog: React.FC = () => {
                 </span>
               </div>
 
-              <div className="flex flex-col items-center justify-center gap-1.5 rounded-md border border-[#2b303a] checkerboard-dark p-3">
+              <div className="flex flex-col items-center justify-center gap-1.5 rounded-none border border-[#2b303a] checkerboard-dark p-3">
                 <canvas
                   ref={sheetCanvasRef}
                   width={128}
@@ -642,38 +640,32 @@ export const ImportSkinDialog: React.FC = () => {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
                 Skin Name
-                <input
+                <Input
                   type="text"
                   value={customName}
                   onChange={(e) => setCustomName(e.target.value)}
                   aria-label="Imported skin name"
-                  className="h-8 rounded-md border border-[#2b303a] bg-[#121417] px-2.5 text-xs text-[#e8ecf2] focus:border-[#84cc16] focus:outline-none"
                 />
               </label>
 
               <div className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
                 <span>Character Model</span>
-                <div className="grid grid-cols-2 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5">
+                <SegmentedGroup className="grid grid-cols-2 gap-1 p-0.5">
                   {([
                     { id: 'classic', label: 'Classic (4px)' },
                     { id: 'slim', label: 'Slim (3px)' },
                   ] as const).map((opt) => (
-                    <button
+                    <SegmentedButton
                       key={opt.id}
-                      type="button"
+                      selected={selectedModel === opt.id}
+                      size="md"
                       onClick={() => setSelectedModel(opt.id)}
                       aria-pressed={selectedModel === opt.id}
-                      className={cn(
-                        'h-7 rounded-[4px] text-[11px] font-medium transition-colors',
-                        selectedModel === opt.id
-                          ? 'bg-[#262c36] text-[#a3e635]'
-                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                      )}
                     >
                       {opt.label}
-                    </button>
+                    </SegmentedButton>
                   ))}
-                </div>
+                </SegmentedGroup>
               </div>
             </div>
 
@@ -747,10 +739,10 @@ export const ImportSkinDialog: React.FC = () => {
                         setImportMode(opt.id);
                       }}
                       className={cn(
-                        'flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-2 text-left transition-colors',
+                        'flex flex-col items-start gap-0.5 rounded-none border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                         selected
-                          ? 'border-[#84cc16]/70 bg-[#1a2216] text-[#bef264]'
-                          : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4656]',
+                          ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_2px_0_0_0_#84cc16]'
+                          : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4656] hover:bg-[#191d24]',
                         isLockedReplace && 'cursor-not-allowed opacity-45',
                       )}
                     >
@@ -770,7 +762,7 @@ export const ImportSkinDialog: React.FC = () => {
             {errorMessage && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-[#ef4444]/40 bg-[#2a1717] px-3 py-2 text-[11px] leading-relaxed text-[#fca5a5]"
+                className="flex items-start gap-2 rounded-none border border-[#ef4444]/40 bg-[#2a1717] px-3 py-2 text-[11px] leading-relaxed text-[#fca5a5]"
               >
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#ef4444]" />
                 <span>{errorMessage}</span>
@@ -782,7 +774,7 @@ export const ImportSkinDialog: React.FC = () => {
               <div
                 role="alert"
                 data-testid="replace-base-warning"
-                className="space-y-2 rounded-md border border-[#f59e0b]/45 bg-[#2b2112] px-3 py-2.5 text-[11px] leading-relaxed text-[#fde68a]"
+                className="space-y-2 rounded-none border border-[#f59e0b]/45 bg-[#2b2112] px-3 py-2.5 text-[11px] leading-relaxed text-[#fde68a]"
               >
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#f59e0b]" />
@@ -826,7 +818,7 @@ export const ImportSkinDialog: React.FC = () => {
             {importMode === 'replace-project' && hasUnsavedChanges && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-[#f59e0b]/40 bg-[#2b2112] px-3 py-2 text-[11px] leading-relaxed text-[#fde68a]"
+                className="flex items-start gap-2 rounded-none border border-[#f59e0b]/40 bg-[#2b2112] px-3 py-2 text-[11px] leading-relaxed text-[#fde68a]"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#f59e0b]" />
                 <span>

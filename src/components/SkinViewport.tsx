@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Blend,
   Brush,
   Eraser,
@@ -9,15 +10,19 @@ import {
   Maximize2,
   MousePointer2,
   Paintbrush,
+  Pause,
   Pencil,
   Pipette,
+  Play,
   RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Stamp,
   SunMoon,
   Users,
   ZoomIn,
 } from 'lucide-react';
+import { ANIMATION_PRESETS, ANIMATION_SPEEDS } from '../engine/animations';
 import { SkinRenderer, type HoverCursorOptions, type PickResult } from '../engine/SkinRenderer';
 import { interpolate3DStroke, type Stroke3DSample } from '../engine/stroke3d';
 import { hexToRgba, rgbToHex } from '../engine/colorUtils';
@@ -40,11 +45,17 @@ import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/sk
 import { cn } from '../lib/utils';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { PaneColorPickerButton } from './PaneColorPickerButton';
 import { BrushSettingsPanel } from './BrushSettingsPanel';
 import { PoseSelector } from './PoseSelector';
 import { PartsVisibilityPanel } from './PartsVisibilityPanel';
 import { ViewSettingsPanel } from './ViewSettingsPanel';
+import {
+  hoverSyncBus,
+  normalizeOpaqueHex,
+  type SharedHoverState,
+} from '../engine/hoverSync';
 
 interface Tool3DMeta {
   id: ToolId;
@@ -91,16 +102,90 @@ function getCursorOptions(): HoverCursorOptions {
   const size = cap?.hasSize ? settings.brushSize : 1;
   return {
     brushSize: size,
-    colorHex: toolState.primaryColor,
+    colorHex: normalizeOpaqueHex(toolState.primaryColor),
     toolMode,
     tool,
   };
+}
+
+function syncDomHoverAttrs(
+  dom: HTMLElement | null | undefined,
+  state: SharedHoverState | null,
+  visible: boolean,
+): void {
+  if (!dom) return;
+  dom.dataset.hoverVisible = visible ? 'true' : 'false';
+  if (!state || !visible) {
+    delete dom.dataset.hoverSource;
+    delete dom.dataset.hoverPart;
+    delete dom.dataset.hoverLayer;
+    delete dom.dataset.hoverX;
+    delete dom.dataset.hoverY;
+    return;
+  }
+  dom.dataset.hoverSource = state.source;
+  dom.dataset.hoverX = String(state.x);
+  dom.dataset.hoverY = String(state.y);
+  if (state.target) {
+    dom.dataset.hoverPart = state.target.part;
+    dom.dataset.hoverLayer = state.target.layer;
+  } else {
+    delete dom.dataset.hoverPart;
+    delete dom.dataset.hoverLayer;
+  }
+}
+
+function publish3dHover(
+  dom: HTMLElement | null | undefined,
+  pick: PickResult | null,
+  opts: HoverCursorOptions,
+): void {
+  if (!pick) {
+    hoverSyncBus.clearFromSource('3d');
+    const snap = hoverSyncBus.getSnapshot();
+    if (!snap || snap.source !== '2d') {
+      syncDomHoverAttrs(dom, null, false);
+    }
+    return;
+  }
+
+  const faceRect = pick.sourceFaceRect ?? {
+    x: pick.x - pick.localX,
+    y: pick.y - pick.localY,
+    w: pick.slotW,
+    h: pick.slotH,
+  };
+  const next: SharedHoverState = {
+    source: '3d',
+    x: pick.x,
+    y: pick.y,
+    target: {
+      part: pick.part,
+      layer: pick.layer,
+      face: pick.face,
+      localX: pick.localX,
+      localY: pick.localY,
+      slotW: pick.slotW,
+      slotH: pick.slotH,
+      faceRect,
+    },
+    extraTargets: [],
+    faceRect,
+    tool: opts.toolMode === 'eyedropper' ? 'eyedropper' : (opts.tool ?? 'pencil'),
+    toolMode: opts.toolMode,
+    brushSize: opts.toolMode === 'eyedropper' ? 1 : opts.brushSize,
+    colorHex: normalizeOpaqueHex(opts.colorHex),
+    secondaryColorHex: normalizeOpaqueHex(useToolStore.getState().secondaryColor),
+  };
+  hoverSyncBus.setHover(next);
+  syncDomHoverAttrs(dom, next, true);
 }
 
 export const SkinViewport: React.FC = () => {
   const mountRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<SkinRenderer | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [animMenuOpen, setAnimMenuOpen] = useState(false);
 
   const paintingRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
@@ -140,15 +225,25 @@ export const SkinViewport: React.FC = () => {
   const lighting = useEditorStore((s) => s.lighting);
   const cameraRequest = useEditorStore((s) => s.cameraRequest);
   const zoom3dRequest = useEditorStore((s) => s.zoom3dRequest);
+  const animationMode = useEditorStore((s) => s.animationMode);
+  const animationPlaying = useEditorStore((s) => s.animationPlaying);
+  const animationSpeed = useEditorStore((s) => s.animationSpeed);
+  const turntable = useEditorStore((s) => s.turntable);
   const setActivePane = useEditorStore((s) => s.setActivePane);
   const setInteractionMode = useEditorStore((s) => s.setInteractionMode);
   const setPose = useEditorStore((s) => s.setPose);
+  const setAnimationMode = useEditorStore((s) => s.setAnimationMode);
+  const toggleAnimationPlaying = useEditorStore((s) => s.toggleAnimationPlaying);
+  const setAnimationSpeed = useEditorStore((s) => s.setAnimationSpeed);
+  const toggleTurntable = useEditorStore((s) => s.toggleTurntable);
   const updateViewport = useEditorStore((s) => s.updateViewport);
   const requestCameraView = useEditorStore((s) => s.requestCameraView);
 
   const visiblePartsCount = countVisibleParts(partVisibility);
   const activeCap3d = TOOL_CAPABILITIES[activeTool3d];
   const isDefaultPose = viewport.pose === DEFAULT_POSE_ID;
+  const activeAnimMeta =
+    ANIMATION_PRESETS.find((p) => p.id === animationMode) ?? ANIMATION_PRESETS[0];
 
   // Initialize WebGL renderer once
   useEffect(() => {
@@ -175,6 +270,12 @@ export const SkinViewport: React.FC = () => {
     renderer.updateLighting(editorState.lighting);
     renderer.updateViewportSettings(editorState.viewport, skinState.activeUvRegion);
     renderer.setPartVisibility(editorState.partVisibility);
+    renderer.setAnimationState(
+      editorState.animationMode,
+      editorState.animationPlaying,
+      editorState.animationSpeed,
+      editorState.turntable,
+    );
     renderer.setCloneSourceMarker(
       toolState.activeTool3d === 'clone' || toolState.clonePickingPane === '3d'
         ? toolState.cloneSource
@@ -224,15 +325,72 @@ export const SkinViewport: React.FC = () => {
     if (!paintingRef.current) {
       renderer.setOrbitEnabled(true);
     }
-    if (viewport.interactionMode !== 'paint') {
-      renderer.hideHoverMarker();
-    }
   }, [viewport, activeUvRegion]);
 
   // Sync independent body part visibility immediately
   useEffect(() => {
-    rendererRef.current?.setPartVisibility(partVisibility);
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.setPartVisibility(partVisibility);
+    const snap = hoverSyncBus.getSnapshot();
+    if (snap?.source === '2d') {
+      const targets = snap.target ? [snap.target, ...snap.extraTargets] : [];
+      const shown = renderer.showHoverFromUvTargets(targets, {
+        brushSize: snap.brushSize,
+        colorHex: snap.colorHex,
+        toolMode: snap.toolMode,
+        tool: snap.tool,
+      });
+      syncDomHoverAttrs(renderer.getDomElement(), snap, shown !== null);
+    }
   }, [partVisibility]);
+
+  // Subscribe to synchronized 2D -> 3D hover targets (zero React re-renders)
+  useEffect(() => {
+    const applySync = (state: SharedHoverState | null) => {
+      const renderer = rendererRef.current;
+      if (!renderer) return;
+      const dom = renderer.getDomElement();
+      if (!state) {
+        if (!lastPointerPosRef.current) {
+          renderer.hideHoverMarker();
+        }
+        syncDomHoverAttrs(dom, null, false);
+        return;
+      }
+      if (state.source === '2d') {
+        const targets = state.target ? [state.target, ...state.extraTargets] : [];
+        if (targets.length === 0) {
+          renderer.hideHoverMarker();
+          syncDomHoverAttrs(dom, state, false);
+          return;
+        }
+        const shown = renderer.showHoverFromUvTargets(targets, {
+          brushSize: state.brushSize,
+          colorHex: state.colorHex,
+          toolMode: state.toolMode,
+          tool: state.tool,
+        });
+        syncDomHoverAttrs(dom, state, shown !== null);
+      }
+    };
+
+    const unsub = hoverSyncBus.subscribe(applySync);
+    return () => {
+      unsub();
+      hoverSyncBus.clearFromSource('3d');
+    };
+  }, []);
+
+  // Sync animation cycle & turntable spin
+  useEffect(() => {
+    rendererRef.current?.setAnimationState(
+      animationMode,
+      animationPlaying,
+      animationSpeed,
+      turntable,
+    );
+  }, [animationMode, animationPlaying, animationSpeed, turntable]);
 
   // Terminate any active 3D stroke if mode, tool, layer, model, format, or visibility changes mid-stroke
   const finishStrokeRef = useRef<() => void>(() => {});
@@ -256,11 +414,15 @@ export const SkinViewport: React.FC = () => {
     const renderer = rendererRef.current;
     const last = lastPointerPosRef.current;
     if (!renderer || !last || paintingRef.current) return;
-    if (viewport.interactionMode === 'paint' || last.altKey) {
-      const opts = getCursorOptions();
-      if (last.altKey && opts.tool !== 'clone') opts.toolMode = 'eyedropper';
-      renderer.updateHoverCursor(last.x, last.y, opts);
+    const opts = getCursorOptions();
+    if (last.altKey && opts.tool !== 'clone') {
+      opts.toolMode = 'eyedropper';
+      opts.tool = 'eyedropper';
     }
+    const preferActive =
+      viewport.interactionMode === 'paint' && opts.toolMode !== 'eyedropper';
+    const pick = renderer.updateHoverCursor(last.x, last.y, opts, preferActive);
+    publish3dHover(renderer.getDomElement(), pick, opts);
   }, [
     activeTool3d,
     primaryColor,
@@ -406,6 +568,7 @@ export const SkinViewport: React.FC = () => {
         }
       }
       rendererRef.current?.setOrbitEnabled(true);
+      rendererRef.current?.setTurntableSuspended(false);
     };
 
     finishStrokeRef.current = finishStroke;
@@ -495,6 +658,7 @@ export const SkinViewport: React.FC = () => {
         // Ignore capture errors on synthetic pointers
       }
       renderer.setOrbitEnabled(false);
+      renderer.setTurntableSuspended(true);
 
       paintingRef.current = true;
       activePointerIdRef.current = e.pointerId;
@@ -529,7 +693,8 @@ export const SkinViewport: React.FC = () => {
         face: hit.face,
       });
 
-      renderer.updateHoverCursor(e.clientX, e.clientY, getCursorOptions());
+      const opts = getCursorOptions();
+      renderer.updateHoverCursor(e.clientX, e.clientY, opts);
       paintAtHit(hit, true);
     };
 
@@ -558,7 +723,9 @@ export const SkinViewport: React.FC = () => {
           return;
         }
 
-        const hit = renderer.updateHoverCursor(e.clientX, e.clientY, getCursorOptions());
+        const opts = getCursorOptions();
+        const hit = renderer.updateHoverCursor(e.clientX, e.clientY, opts);
+        publish3dHover(renderer.getDomElement(), hit, opts);
         if (!hit) {
           lastHitRef.current = null;
           return;
@@ -568,14 +735,22 @@ export const SkinViewport: React.FC = () => {
         return;
       }
 
-      const mode = useEditorStore.getState().viewport.interactionMode;
-      if (mode === 'paint' || e.altKey) {
-        const opts = getCursorOptions();
-        if (e.altKey && opts.tool !== 'clone') opts.toolMode = 'eyedropper';
-        renderer.updateHoverCursor(e.clientX, e.clientY, opts);
-      } else {
+      // While dragging Orbit / Pan / Zoom camera, suppress hover cursor cleanly
+      if ((e.buttons & 7) !== 0) {
         renderer.hideHoverMarker();
+        publish3dHover(renderer.getDomElement(), null, getCursorOptions());
+        return;
       }
+
+      const mode = useEditorStore.getState().viewport.interactionMode;
+      const opts = getCursorOptions();
+      if (e.altKey && opts.tool !== 'clone') {
+        opts.toolMode = 'eyedropper';
+        opts.tool = 'eyedropper';
+      }
+      const preferActive = mode === 'paint' && opts.toolMode !== 'eyedropper';
+      const pick = renderer.updateHoverCursor(e.clientX, e.clientY, opts, preferActive);
+      publish3dHover(renderer.getDomElement(), pick, opts);
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -609,7 +784,12 @@ export const SkinViewport: React.FC = () => {
     const onPointerLeave = () => {
       lastPointerPosRef.current = null;
       rightClickRef.current.active = false;
-      rendererRef.current?.hideHoverMarker();
+      hoverSyncBus.clearFromSource('3d');
+      const snap = hoverSyncBus.getSnapshot();
+      if (!snap || snap.source !== '2d') {
+        rendererRef.current?.hideHoverMarker();
+        syncDomHoverAttrs(rendererRef.current?.getDomElement(), null, false);
+      }
       if (paintingRef.current) {
         lastHitRef.current = null;
         finishStroke();
@@ -619,6 +799,9 @@ export const SkinViewport: React.FC = () => {
     const onWindowBlur = () => {
       rightClickRef.current.active = false;
       lastHitRef.current = null;
+      hoverSyncBus.clearAll();
+      rendererRef.current?.hideHoverMarker();
+      syncDomHoverAttrs(rendererRef.current?.getDomElement(), null, false);
       if (paintingRef.current) {
         finishStroke();
       }
@@ -666,18 +849,19 @@ export const SkinViewport: React.FC = () => {
       >
         {/* Navigation & Paint Mode */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <div
+          <SegmentedGroup
             role="group"
             aria-label="3D viewport interaction mode"
-            className="flex items-center rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5"
           >
             {INTERACTION_MODES.map((m) => {
               const active = viewport.interactionMode === m.id;
               return (
                 <Tooltip key={m.id}>
                   <TooltipTrigger asChild>
-                    <button
-                      type="button"
+                    <SegmentedButton
+                      size="xs"
+                      selected={active}
+                      tone={m.id === 'paint' ? 'lime' : 'neutral'}
                       data-mode-3d={m.id}
                       onClick={() => {
                         setActivePane('3d');
@@ -685,18 +869,10 @@ export const SkinViewport: React.FC = () => {
                       }}
                       aria-pressed={active}
                       aria-label={`3D ${m.label} mode`}
-                      className={cn(
-                        'flex h-6 items-center gap-1 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
-                        active
-                          ? m.id === 'paint'
-                            ? 'bg-[#84cc16]/20 text-[#a3e635]'
-                            : 'bg-[#262c36] text-[#e8ecf2]'
-                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                      )}
                     >
                       {m.icon}
                       <span>{m.label}</span>
-                    </button>
+                    </SegmentedButton>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
                     <TooltipLabel label={m.label} description={m.title} />
@@ -704,7 +880,7 @@ export const SkinViewport: React.FC = () => {
                 </Tooltip>
               );
             })}
-          </div>
+          </SegmentedGroup>
 
           <div className="h-4 w-px bg-[#2b303a] shrink-0" />
 
@@ -729,12 +905,12 @@ export const SkinViewport: React.FC = () => {
                       aria-label={`3D ${meta.label} (${meta.shortcut})`}
                       aria-pressed={isSelected}
                       className={cn(
-                        'flex h-6 w-6 items-center justify-center rounded-[4px] border transition-colors',
+                        'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                         isActivePaint
-                          ? 'border-[#84cc16]/75 bg-[#84cc16]/18 text-[#a3e635]'
+                          ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
                           : isSelected
-                            ? 'border-[#4a5568] bg-[#232832] text-[#e8ecf2]'
-                            : 'border-transparent text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                            ? 'border-[#4a5568] bg-[#232832] text-[#e8ecf2] shadow-[inset_0_-2px_0_0_#98a2b1]'
+                            : 'border-transparent text-[#8f98a6] hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2]',
                       )}
                     >
                       {meta.icon}
@@ -761,10 +937,10 @@ export const SkinViewport: React.FC = () => {
                     aria-label="3D tool settings"
                     aria-expanded={settingsOpen}
                     className={cn(
-                      'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      'flex h-6 items-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                       settingsOpen
-                        ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
-                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                        ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                     )}
                   >
                     <SlidersHorizontal className="h-3 w-3 shrink-0" />
@@ -828,45 +1004,41 @@ export const SkinViewport: React.FC = () => {
       {/* Dedicated 3D Character & View Controls Dock */}
       <div
         data-dock="3d"
+        data-pose={viewport.pose}
+        data-animation-mode={animationMode}
         className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         {/* Character Controls: Model, Pose, Layers, Body Parts */}
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Classic / Slim Model Switch */}
-          <div
+          <SegmentedGroup
             role="group"
             aria-label="Character model type"
-            className="flex items-center rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5"
           >
             {(['classic', 'slim'] as SkinModelType[]).map((m) => (
-              <button
+              <SegmentedButton
                 key={m}
-                type="button"
+                size="xs"
+                selected={model === m}
                 onClick={() => setModel(m)}
                 aria-pressed={model === m}
-                className={cn(
-                  'h-5 rounded-[3px] px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
-                  model === m
-                    ? 'bg-[#262c36] text-[#a3e635]'
-                    : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                )}
               >
                 {m === 'classic' ? 'Classic' : 'Slim'}
-              </button>
+              </SegmentedButton>
             ))}
-          </div>
+          </SegmentedGroup>
 
           {/* Pose Selector + Reset Pose */}
-          <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
+          <SegmentedGroup>
             <PoseSelector side="top" />
-            {!isDefaultPose && (
+            {!isDefaultPose && animationMode === 'none' && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
                     onClick={() => setPose(DEFAULT_POSE_ID)}
                     aria-label="Reset character pose"
-                    className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                    className="flex h-5 w-5 items-center justify-center rounded-none border border-transparent text-[#98a2b1] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                   >
                     <RotateCcw className="h-3 w-3" />
                   </button>
@@ -874,29 +1046,166 @@ export const SkinViewport: React.FC = () => {
                 <TooltipContent>Reset Pose</TooltipContent>
               </Tooltip>
             )}
-          </div>
+          </SegmentedGroup>
+
+          {/* Animation Cycles (Static / Idle / Walk / Run) + Play/Pause + Turntable */}
+          <SegmentedGroup>
+            <Popover open={animMenuOpen} onOpenChange={setAnimMenuOpen}>
+              <Tooltip open={animMenuOpen ? false : undefined}>
+                <PopoverTrigger asChild>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid="animation-menu-btn"
+                      aria-label="Animation cycle selector"
+                      aria-expanded={animMenuOpen}
+                      className={cn(
+                        'flex h-5 items-center gap-1 rounded-none border px-1.5 text-[10px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                        animationMode !== 'none'
+                          ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                          : 'border-transparent text-[#c5ccd7] font-medium hover:border-[#2f3642] hover:bg-[#1e232b] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      <Activity className="h-3 w-3 shrink-0" />
+                      <span>{activeAnimMeta.label}</span>
+                    </button>
+                  </TooltipTrigger>
+                </PopoverTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel label="Animation Cycle" description="Idle, Walk, or Run preview" />
+                </TooltipContent>
+              </Tooltip>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                data-testid="animation-popover"
+                className="w-52 p-2"
+              >
+                <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-[#7c8796]">
+                  Animation Cycle
+                </div>
+                <div className="space-y-0.5">
+                  {ANIMATION_PRESETS.map((preset) => {
+                    const active = animationMode === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`animation-option-${preset.id}`}
+                        onClick={() => {
+                          setAnimationMode(preset.id);
+                        }}
+                        className={cn(
+                          'studio-menu-item px-2 py-1.5',
+                          active && 'studio-menu-item-active',
+                        )}
+                      >
+                        <span>{preset.label}</span>
+                        {active && (
+                          <span className="h-1.5 w-1.5 rounded-none bg-[#a3e635]" aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="my-2 h-px bg-[#262b34]" />
+                <div className="px-1">
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-[#7c8796]">
+                    <span>Speed</span>
+                    <span className="font-[var(--font-mono)] text-[#a3e635]">
+                      {animationSpeed}×
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {ANIMATION_SPEEDS.map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        data-testid={`animation-speed-${spd}`}
+                        onClick={() => setAnimationSpeed(spd)}
+                        aria-pressed={animationSpeed === spd}
+                        className={cn(
+                          'h-6 rounded-none border text-[10px] font-[var(--font-mono)] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                          animationSpeed === spd
+                            ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                            : 'border-[#2b303a] bg-[#121417] text-[#98a2b1] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                        )}
+                      >
+                        {spd}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {animationMode !== 'none' && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-testid="animation-play-toggle"
+                    onClick={toggleAnimationPlaying}
+                    aria-label={animationPlaying ? 'Pause animation' : 'Play animation'}
+                    className="flex h-5 w-5 items-center justify-center rounded-none border border-transparent text-[#a3e635] hover:border-[#2f3642] hover:bg-[#242931] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
+                  >
+                    {animationPlaying ? (
+                      <Pause className="h-3 w-3" />
+                    ) : (
+                      <Play className="h-3 w-3" />
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  <TooltipLabel label={animationPlaying ? 'Pause Animation' : 'Play Animation'} />
+                </TooltipContent>
+              </Tooltip>
+            )}
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="turntable-toggle-btn"
+                  onClick={toggleTurntable}
+                  aria-label="Toggle turntable spin"
+                  aria-pressed={turntable}
+                  className={cn(
+                    'flex h-5 w-5 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                    turntable
+                      ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                      : 'border-transparent text-[#8f98a6] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                  )}
+                >
+                  <RotateCw className="h-3 w-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel
+                  label="Turntable Spin"
+                  description={turntable ? 'Click to stop spinning' : 'Smoothly rotate character'}
+                />
+              </TooltipContent>
+            </Tooltip>
+          </SegmentedGroup>
 
           {/* Inner / Outer UV Region Target + Active Photoshop Layer Badge */}
-          <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
+          <SegmentedGroup>
             {(['base', 'outer'] as const).map((regionId) => {
               const isSelected = activeUvRegion === regionId;
               const short = regionId === 'base' ? 'Inner UV' : 'Outer UV';
               return (
                 <Tooltip key={regionId}>
                   <TooltipTrigger asChild>
-                    <button
-                      type="button"
+                    <SegmentedButton
+                      size="xs"
+                      selected={isSelected}
                       onClick={() => setActiveUvRegion(regionId)}
                       aria-pressed={isSelected}
-                      className={cn(
-                        'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
-                        isSelected
-                          ? 'bg-[#262c36] text-[#a3e635]'
-                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                      )}
                     >
                       {short}
-                    </button>
+                    </SegmentedButton>
                   </TooltipTrigger>
                   <TooltipContent side="top">
                     <TooltipLabel label={`Target ${short}`} description="Raycasting coordinate layer" />
@@ -926,7 +1235,7 @@ export const SkinViewport: React.FC = () => {
                 </TooltipContent>
               </Tooltip>
             )}
-          </div>
+          </SegmentedGroup>
 
           {/* Individual Body Part Visibility Popover */}
           <Popover>
@@ -937,10 +1246,10 @@ export const SkinViewport: React.FC = () => {
                     type="button"
                     aria-label="Body part visibility controls"
                     className={cn(
-                      'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      'flex h-6 items-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                       visiblePartsCount < 6
-                        ? 'border-[#84cc16]/60 bg-[#20261e] text-[#a3e635]'
-                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                        ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                     )}
                   >
                     <Users className="h-3 w-3 shrink-0" />
@@ -979,10 +1288,10 @@ export const SkinViewport: React.FC = () => {
                 aria-label="Toggle 3D pixel grid"
                 aria-pressed={viewport.showPixelGrid3d}
                 className={cn(
-                  'flex h-6 items-center gap-1 rounded-[4px] border px-1.5 text-[10px] font-medium transition-colors',
+                  'flex h-6 items-center gap-1 rounded-none border px-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   viewport.showPixelGrid3d
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:text-[#e8ecf2]',
+                    ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] font-medium hover:border-[#3e4654] hover:text-[#e8ecf2]',
                 )}
               >
                 <Grid3x3 className="h-3 w-3" />
@@ -999,7 +1308,7 @@ export const SkinViewport: React.FC = () => {
                   <button
                     type="button"
                     aria-label="3D view, lighting, and camera settings"
-                    className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-2 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:text-[#e8ecf2] whitespace-nowrap"
+                    className="flex h-6 items-center gap-1 rounded-none border border-[#2b303a] bg-[#121417] px-2 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2] whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                   >
                     <span>View</span>
                     <span className="font-[var(--font-mono)] text-[9px] text-[#a3e635]">
@@ -1032,7 +1341,7 @@ export const SkinViewport: React.FC = () => {
                 data-action="fit-3d"
                 onClick={() => requestCameraView('fit')}
                 aria-label="Fit character to 3D view"
-                className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-1.5 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:text-[#e8ecf2]"
+                className="flex h-6 items-center gap-1 rounded-none border border-[#2b303a] bg-[#121417] px-1.5 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
               >
                 <Maximize2 className="h-3 w-3" />
                 <span>Fit</span>
@@ -1048,7 +1357,7 @@ export const SkinViewport: React.FC = () => {
                 data-action="reset-camera-3d"
                 onClick={() => requestCameraView('default')}
                 aria-label="Reset 3D camera"
-                className="flex h-6 w-6 items-center justify-center rounded-[4px] border border-[#2b303a] bg-[#121417] text-[#98a2b1] hover:border-[#3e4654] hover:text-[#e8ecf2]"
+                className="flex h-6 w-6 items-center justify-center rounded-none border border-[#2b303a] bg-[#121417] text-[#98a2b1] transition-colors hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
               >
                 <RotateCcw className="h-3 w-3" />
               </button>

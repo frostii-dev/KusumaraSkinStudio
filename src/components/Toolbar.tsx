@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Box,
   ChevronDown,
+  Clock,
   Download,
   FilePlus2,
   FolderOpen,
@@ -17,7 +18,9 @@ import {
   XSquare,
 } from 'lucide-react';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { BrandLogo } from './BrandLogo';
 import { AboutDialog } from './AboutDialog';
@@ -25,6 +28,7 @@ import { HelpDialog } from './HelpDialog';
 import { useSkinStore } from '../stores/skinStore';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
+import { cancelSelectionTransform } from '../engine/selectionWorkflow';
 import type { WorkspaceLayout } from '../types/skin';
 import { cn } from '../lib/utils';
 
@@ -34,6 +38,7 @@ interface ToolbarProps {
   onSaveProject: () => void;
   onSaveProjectAs: () => void;
   onOpenProjectFile: (file: File) => void;
+  onRecentProjectsClick: () => void;
 }
 
 const LAYOUT_ITEMS: Array<{
@@ -68,6 +73,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onSaveProject,
   onSaveProjectAs,
   onOpenProjectFile,
+  onRecentProjectsClick,
 }) => {
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [utilMenuOpen, setUtilMenuOpen] = useState(false);
@@ -102,6 +108,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   };
 
   const handleClearSelection = () => {
+    if (useToolStore.getState().transformSession) {
+      cancelSelectionTransform();
+    }
     setSelection(null);
     showToast('Selection cleared', 'neutral');
   };
@@ -128,7 +137,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               type="button"
               onClick={() => setShowAbout(true)}
               aria-label="About Kusumara Skin Studio"
-              className="flex shrink-0 items-center rounded-md px-1 py-0.5 transition-colors hover:bg-[#1f242c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]"
+              className="flex shrink-0 items-center rounded-none border border-transparent px-1 py-0.5 transition-colors hover:border-[#2b303a] hover:bg-[#1f242c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]"
             >
               <BrandLogo variant="responsive" size={22} />
             </button>
@@ -139,19 +148,20 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         </Tooltip>
 
         <div className="hidden sm:flex min-w-0 items-center gap-1 pr-1.5 border-r border-[#262c36]">
-          <input
+          <Input
             type="text"
+            size="sm"
             value={skinName}
             onChange={(e) => setSkinName(e.target.value)}
             aria-label="Project name"
-            className="h-7 w-24 md:w-32 lg:w-36 rounded-[5px] border border-transparent bg-transparent px-2 text-xs font-medium text-[#d5dce6] transition-colors hover:border-[#2b303a] hover:bg-[#1c2026] focus:border-[#84cc16] focus:bg-[#121417] focus:text-[#f0f4f8] focus:outline-none truncate"
+            className="w-24 md:w-32 lg:w-36 border-transparent bg-transparent px-2 font-medium text-[#d5dce6] hover:border-[#2b303a] hover:bg-[#1c2026] focus-visible:bg-[#121417] focus-visible:text-[#f0f4f8] truncate"
           />
           {hasUnsavedChanges && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span
                   aria-label="Unsaved changes"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#a3e635]"
+                  className="h-2 w-2 shrink-0 rounded-none border border-[#0f1606] bg-[#a3e635]"
                 />
               </TooltipTrigger>
               <TooltipContent side="bottom">
@@ -172,10 +182,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   aria-label="File menu"
                   aria-expanded={fileMenuOpen}
                   className={cn(
-                    'flex h-7 shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors',
+                    'flex h-7 shrink-0 items-center gap-1 rounded-none border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]',
                     fileMenuOpen
-                      ? 'bg-[#262c36] text-[#e8ecf2]'
-                      : 'text-[#c5ccd7] hover:bg-[#222730] hover:text-[#f0f4f8]',
+                      ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264]'
+                      : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#222730] hover:text-[#f0f4f8]',
                   )}
                 >
                   <span>File</span>
@@ -194,7 +204,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setFileMenuOpen(false);
                 onNewProjectClick();
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item"
             >
               <span className="flex items-center gap-2">
                 <FilePlus2 className="h-3.5 w-3.5 text-[#8f98a6]" />
@@ -207,7 +217,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setFileMenuOpen(false);
                 projectFileInputRef.current?.click();
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item"
             >
               <span className="flex items-center gap-2">
                 <FolderOpen className="h-3.5 w-3.5 text-[#8f98a6]" />
@@ -216,11 +226,25 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             </button>
             <button
               type="button"
+              data-testid="toolbar-recent-projects-btn"
+              onClick={() => {
+                setFileMenuOpen(false);
+                onRecentProjectsClick();
+              }}
+              className="studio-menu-item"
+            >
+              <span className="flex items-center gap-2">
+                <Clock className="h-3.5 w-3.5 text-[#8f98a6]" />
+                <span>Recent Projects…</span>
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setFileMenuOpen(false);
                 onSaveProject();
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item"
             >
               <span className="flex items-center gap-2">
                 <Save className="h-3.5 w-3.5 text-[#8f98a6]" />
@@ -234,7 +258,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setFileMenuOpen(false);
                 onSaveProjectAs();
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item"
             >
               <span className="flex items-center gap-2">
                 <Save className="h-3.5 w-3.5 text-[#8f98a6]" />
@@ -248,7 +272,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setFileMenuOpen(false);
                 onImportClick();
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item"
             >
               <span className="flex items-center gap-2">
                 <ImagePlus className="h-3.5 w-3.5 text-[#8f98a6]" />
@@ -263,7 +287,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setFileMenuOpen(false);
                 setShowExportDialog(true);
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] font-medium text-[#bef264] hover:bg-[#1f2918]"
+              className="studio-menu-item studio-menu-item-accent"
             >
               <span className="flex items-center gap-2">
                 <Download className="h-3.5 w-3.5 text-[#a3e635]" />
@@ -398,31 +422,22 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* GROUP 3: Workspace Controls (Layout Switcher + Layer Panel Toggle) */}
       <div className="flex shrink-0 items-center gap-1.5">
-        <div
-          role="group"
-          aria-label="Workspace layout"
-          className="flex items-center rounded-[5px] border border-[#2b303a] bg-[#121417] p-0.5"
-        >
+        <SegmentedGroup role="group" aria-label="Workspace layout">
           {LAYOUT_ITEMS.map((item) => {
             const active = layout === item.id;
             return (
               <Tooltip key={item.id}>
                 <TooltipTrigger asChild>
-                  <button
-                    type="button"
+                  <SegmentedButton
+                    size="sm"
+                    selected={active}
                     data-layout-button={item.id}
                     onClick={() => setLayout(item.id)}
                     aria-pressed={active}
-                    className={cn(
-                      'flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0',
-                      active
-                        ? 'bg-[#262c36] text-[#a3e635]'
-                        : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                    )}
                   >
                     {item.icon}
                     <span className="hidden md:inline">{item.label}</span>
-                  </button>
+                  </SegmentedButton>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
                   <TooltipLabel label={`${item.label} View`} description={item.description} />
@@ -430,26 +445,23 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               </Tooltip>
             );
           })}
-        </div>
+        </SegmentedGroup>
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <button
+            <Button
               type="button"
+              variant={showLayerPanel ? 'toolActive' : 'outline'}
+              size="sm"
               onClick={toggleLayerPanel}
               aria-label="Toggle layers panel"
               aria-pressed={showLayerPanel}
               data-testid="toggle-layers-panel-btn"
-              className={cn(
-                'flex h-7 items-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors',
-                showLayerPanel
-                  ? 'bg-[#1c2319] text-[#a3e635] ring-1 ring-inset ring-[#84cc16]/45'
-                  : 'text-[#98a2b1] hover:bg-[#222730] hover:text-[#e8ecf2]',
-              )}
+              className="px-2"
             >
               <Layers className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">Layers</span>
-            </button>
+            </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <TooltipLabel
@@ -463,7 +475,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       {/* GROUP 4: Utilities & Primary Export Action */}
       <div className="flex shrink-0 items-center gap-1.5">
         <Popover open={utilMenuOpen} onOpenChange={setUtilMenuOpen}>
-          <Tooltip>
+          <Tooltip open={utilMenuOpen ? false : undefined}>
             <TooltipTrigger asChild>
               <PopoverTrigger asChild>
                 <button
@@ -471,10 +483,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   aria-label="Help and about"
                   data-testid="toolbar-help-btn"
                   className={cn(
-                    'flex h-7 w-7 items-center justify-center rounded-[5px] transition-colors',
+                    'flex h-7 w-7 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]',
                     utilMenuOpen
-                      ? 'bg-[#262c36] text-[#e8ecf2]'
-                      : 'text-[#8f98a6] hover:bg-[#222730] hover:text-[#e8ecf2]',
+                      ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264]'
+                      : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:border-[#3e4654] hover:bg-[#222730] hover:text-[#e8ecf2]',
                   )}
                 >
                   <HelpCircle className="h-3.5 w-3.5" />
@@ -492,7 +504,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setUtilMenuOpen(false);
                 setShowHelp(true);
               }}
-              className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item justify-start"
             >
               <HelpCircle className="h-3.5 w-3.5 text-[#8f98a6]" />
               <span>Keyboard Shortcuts</span>
@@ -503,7 +515,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 setUtilMenuOpen(false);
                 setShowAbout(true);
               }}
-              className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+              className="studio-menu-item justify-start"
             >
               <Info className="h-3.5 w-3.5 text-[#8f98a6]" />
               <span>About Kusumara</span>

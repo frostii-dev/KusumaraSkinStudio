@@ -7,10 +7,11 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { useEditorStore } from '../stores/editorStore';
 import { useSkinStore } from '../stores/skinStore';
 import type { SkinFormat, SkinModelType } from '../types/skin';
-import { cn } from '../lib/utils';
 
 export const NewSkinDialog: React.FC = () => {
   const open = useEditorStore((s) => s.showNewSkinDialog);
@@ -43,77 +44,69 @@ export const NewSkinDialog: React.FC = () => {
         <div className="space-y-3.5 pt-1">
           <label className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
             Name
-            <input
+            <Input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="h-8 rounded-md border border-[#2b303a] bg-[#121417] px-2.5 text-xs text-[#e8ecf2] focus:border-[#84cc16] focus:outline-none"
             />
           </label>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
               <span>Model</span>
-              <div className="grid grid-cols-2 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5">
+              <SegmentedGroup className="grid grid-cols-2 gap-1 p-0.5">
                 {(['classic', 'slim'] as SkinModelType[]).map((m) => (
-                  <button
+                  <SegmentedButton
                     key={m}
-                    type="button"
+                    selected={model === m}
+                    size="sm"
                     onClick={() => setModel(m)}
                     aria-pressed={model === m}
-                    className={cn(
-                      'h-6 rounded-[4px] text-[11px] font-medium capitalize',
-                      model === m ? 'bg-[#262c36] text-[#a3e635]' : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                    )}
+                    className="capitalize"
                   >
                     {m}
-                  </button>
+                  </SegmentedButton>
                 ))}
-              </div>
+              </SegmentedGroup>
             </div>
 
             <div className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
               <span>Format</span>
-              <div className="grid grid-cols-2 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5">
+              <SegmentedGroup className="grid grid-cols-2 gap-1 p-0.5">
                 {(['64x64', '64x32'] as SkinFormat[]).map((f) => (
-                  <button
+                  <SegmentedButton
                     key={f}
-                    type="button"
+                    selected={format === f}
+                    size="sm"
                     onClick={() => setFormat(f)}
                     aria-pressed={format === f}
-                    className={cn(
-                      'h-6 rounded-[4px] font-[var(--font-mono)] text-[11px] font-medium',
-                      format === f ? 'bg-[#262c36] text-[#a3e635]' : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                    )}
+                    className="font-[var(--font-mono)]"
                   >
                     {f}
-                  </button>
+                  </SegmentedButton>
                 ))}
-              </div>
+              </SegmentedGroup>
             </div>
           </div>
 
           <div className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
             <span>Canvas Fill</span>
-            <div className="grid grid-cols-2 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5">
+            <SegmentedGroup className="grid grid-cols-2 gap-1 p-0.5">
               {([
                 { id: 'transparent', label: 'Transparent' },
                 { id: 'mannequin', label: 'Neutral Base' },
               ] as const).map((opt) => (
-                <button
+                <SegmentedButton
                   key={opt.id}
-                  type="button"
+                  selected={mode === opt.id}
+                  size="sm"
                   onClick={() => setMode(opt.id)}
                   aria-pressed={mode === opt.id}
-                  className={cn(
-                    'h-6 rounded-[4px] text-[11px] font-medium',
-                    mode === opt.id ? 'bg-[#262c36] text-[#a3e635]' : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                  )}
                 >
                   {opt.label}
-                </button>
+                </SegmentedButton>
               ))}
-            </div>
+            </SegmentedGroup>
             <p className="pt-0.5 text-[10px] leading-relaxed text-[#687382]">
               {mode === 'transparent'
                 ? 'Starts with an empty transparent 64×64 skin buffer.'

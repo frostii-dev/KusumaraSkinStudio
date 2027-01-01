@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, PersonStanding, RotateCcw } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
+import { ANIMATION_PRESETS } from '../engine/animations';
 import {
   DEFAULT_POSE_ID,
   getPosePreset,
@@ -82,10 +83,16 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
   const [open, setOpen] = useState(false);
   const currentPoseId = useEditorStore((s) => s.viewport.pose);
   const setPose = useEditorStore((s) => s.setPose);
+  const animationMode = useEditorStore((s) => s.animationMode);
+  const setAnimationMode = useEditorStore((s) => s.setAnimationMode);
   const model = useSkinStore((s) => s.model);
 
-  const activePreset = getPosePreset(currentPoseId);
-  const isDefault = currentPoseId === DEFAULT_POSE_ID;
+  const isAnimated = animationMode !== 'none';
+  const effectivePoseId = isAnimated ? DEFAULT_POSE_ID : currentPoseId;
+  const activePreset = getPosePreset(effectivePoseId);
+  const isDefault = effectivePoseId === DEFAULT_POSE_ID;
+  const activeAnimLabel =
+    ANIMATION_PRESETS.find((p) => p.id === animationMode)?.label ?? 'Active';
 
   const grouped = useMemo(
     () =>
@@ -107,12 +114,13 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
           <TooltipTrigger asChild>
             <button
               type="button"
+              data-testid="pose-selector-btn"
               aria-label={`Pose selector: ${activePreset.label}`}
               className={cn(
-                'flex h-6 items-center gap-1 rounded-[4px] px-2 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0',
-                open || !isDefault
-                  ? 'bg-[#262c36] text-[#a3e635]'
-                  : 'text-[#c5ccd7] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                'flex h-5 items-center gap-1 rounded-none border px-2 text-[10px] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                open || (!isDefault && !isAnimated)
+                  ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                  : 'border-transparent text-[#c5ccd7] font-medium hover:border-[#2f3642] hover:bg-[#1e232b] hover:text-[#e8ecf2]',
               )}
             >
               <PersonStanding className="h-3 w-3 shrink-0" />
@@ -136,7 +144,14 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
           </TooltipTrigger>
         </PopoverTrigger>
         <TooltipContent side={side}>
-          <TooltipLabel label="Change Character Pose" description={`Current: ${activePreset.label}`} />
+          <TooltipLabel
+            label="Change Character Pose"
+            description={
+              isAnimated
+                ? `${activeAnimLabel} animation active — select any pose to switch to Static`
+                : `Current: ${activePreset.label}`
+            }
+          />
         </TooltipContent>
       </Tooltip>
 
@@ -144,6 +159,7 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
         side={side}
         align="center"
         sideOffset={8}
+        data-testid="pose-popover"
         className="w-[336px] max-w-[calc(100vw-24px)] p-2.5"
       >
         {/* Header */}
@@ -151,26 +167,45 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
           <div className="flex items-center gap-1.5">
             <PersonStanding className="h-3.5 w-3.5 text-[#a3e635]" />
             <span className="text-[11px] font-semibold text-[#e8ecf2]">Pose Presets</span>
-            <span className="rounded bg-[#222730] px-1.5 py-0.5 text-[9px] font-medium text-[#98a2b1]">
+            <span className="rounded-none border border-[#2f3642] bg-[#222730] px-1.5 py-0.5 text-[9px] font-medium text-[#98a2b1]">
               {activePreset.label}
             </span>
           </div>
           <button
             type="button"
-            disabled={isDefault}
+            disabled={isDefault && !isAnimated}
             onClick={() => setPose(DEFAULT_POSE_ID)}
             aria-label="Reset Pose"
             className={cn(
-              'flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] px-2 text-[10px] font-medium transition-colors',
-              isDefault
-                ? 'cursor-not-allowed text-[#5a6370]'
-                : 'text-[#c5ccd7] hover:border-[#3c4553] hover:bg-[#242931] hover:text-[#e8ecf2]',
+              'flex h-6 items-center gap-1 rounded-none border border-[#2b303a] px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+              isDefault && !isAnimated
+                ? 'cursor-not-allowed text-[#5a6370] opacity-50'
+                : 'text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#242931] hover:text-[#e8ecf2]',
             )}
           >
             <RotateCcw className="h-2.5 w-2.5" />
             <span>Reset Pose</span>
           </button>
         </div>
+
+        {isAnimated && (
+          <div
+            data-testid="pose-animation-lock-notice"
+            className="mb-2 flex items-center justify-between gap-2 rounded-none border border-[#84cc16]/45 bg-[#1a2216] px-2 py-1.5 text-[10px] text-[#d9f99d]"
+          >
+            <span className="leading-snug">
+              <strong className="font-semibold">{activeAnimLabel}</strong> animation active — picking a pose switches to Static.
+            </span>
+            <button
+              type="button"
+              data-testid="pose-stop-animation-btn"
+              onClick={() => setAnimationMode('none')}
+              className="shrink-0 rounded-none border border-[#84cc16]/70 bg-[#25331d] px-2 py-0.5 text-[10px] font-semibold text-[#bef264] transition-colors hover:bg-[#314526] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
+            >
+              Stop
+            </button>
+          </div>
+        )}
 
         {/* Grouped Pose Grids */}
         <div className="max-h-[420px] space-y-2.5 overflow-y-auto pr-0.5">
@@ -186,30 +221,40 @@ export const PoseSelector: React.FC<{ side?: 'top' | 'bottom' }> = ({ side = 'bo
                 )}
               >
                 {group.poses.map((preset) => {
-                  const selected = preset.id === currentPoseId;
+                  const selected = preset.id === effectivePoseId && !isAnimated;
                   return (
                     <Tooltip key={preset.id}>
                       <TooltipTrigger asChild>
                         <button
                           type="button"
+                          data-testid={`pose-option-${preset.id}`}
                           onClick={() => handleSelect(preset.id)}
                           aria-pressed={selected}
                           aria-label={`${group.label} ${preset.label} pose`}
                           className={cn(
-                            'flex flex-col items-center gap-0.5 rounded-[5px] border px-0.5 py-1 transition-colors',
+                            'flex flex-col items-center gap-0.5 rounded-none border px-0.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                             selected
-                              ? 'border-[#84cc16]/75 bg-[#84cc16]/14 text-[#a3e635]'
-                              : 'border-[#252a33] bg-[#12151a] text-[#98a2b1] hover:border-[#3a4250] hover:bg-[#1c2128] hover:text-[#e8ecf2]',
+                              ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                              : isAnimated && preset.id === DEFAULT_POSE_ID
+                                ? 'border-[#84cc16]/45 bg-[#192016] text-[#c5ccd7] hover:border-[#84cc16]/80 hover:bg-[#222d1c] hover:text-[#bef264]'
+                                : 'border-[#252a33] bg-[#12151a] text-[#98a2b1] hover:border-[#3e4654] hover:bg-[#1c2128] hover:text-[#e8ecf2]',
                           )}
                         >
                           <PoseThumbnail poseId={preset.id} model={model} active={selected} />
-                          <span className="w-full truncate text-center text-[9px] font-medium leading-tight">
+                          <span className="w-full truncate text-center text-[9px] leading-tight">
                             {preset.label}
                           </span>
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="top">
-                        <TooltipLabel label={preset.label} description={preset.description} />
+                        <TooltipLabel
+                          label={preset.label}
+                          description={
+                            isAnimated
+                              ? `${preset.description} (stops ${activeAnimLabel} animation)`
+                              : preset.description
+                          }
+                        />
                       </TooltipContent>
                     </Tooltip>
                   );

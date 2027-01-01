@@ -29,7 +29,7 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({ open, onOpenChange }) 
         </DialogHeader>
 
         <div className="space-y-3 pt-1 text-xs text-[#98a2b1]">
-          <div className="grid grid-cols-2 gap-2 rounded-md border border-[#2b303a] bg-[#14171c] p-3 text-[11px]">
+          <div className="grid grid-cols-2 gap-2 rounded-none border border-[#2b303a] bg-[#14171c] p-3 text-[11px]">
             <div className="space-y-0.5">
               <span className="text-[#687382]">Formats</span>
               <p className="font-[var(--font-mono)] text-[#e8ecf2]">64×64 · 64×32</p>

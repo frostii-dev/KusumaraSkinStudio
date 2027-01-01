@@ -36,6 +36,11 @@ test('3D toolbar exposes strictly the 7 supported 3D tools and excludes 2D-only 
     'selectFill',
     'line',
     'rectangle',
+    'outline',
+    'cluster',
+    'edgeHighlight',
+    'scatter',
+    'paletteRemap',
   ] as const;
 
   for (const t of excludedFrom3D) {

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  AnimationMode,
   BackgroundPreset,
   BodyPartId,
   BodyPartVisibility,
@@ -21,6 +22,8 @@ import {
   DEFAULT_LIGHTING_SETTINGS,
   DEFAULT_VIEWPORT_SETTINGS,
 } from '../engine/defaults';
+import { DEFAULT_POSE_ID } from '../engine/poses';
+import { resolveAnimationModeTransition } from '../engine/animations';
 
 interface ToastMessage {
   id: number;
@@ -48,11 +51,19 @@ interface EditorStoreState {
   cameraRequest: { preset: CameraViewPreset; seq: number };
   zoom3dRequest: { factor: number; seq: number };
 
+  // 3D Animation & Turntable State
+  animationMode: AnimationMode;
+  animationPlaying: boolean;
+  animationSpeed: number;
+  turntable: boolean;
+
   // Global Modals & Docked Panels
   showLayerPanel: boolean;
   showNewSkinDialog: boolean;
   showImportDialog: boolean;
   showExportDialog: boolean;
+  showRecentProjectsDialog: boolean;
+  showColorAdjustDialog: boolean;
   toast: ToastMessage | null;
 
   setLayout: (layout: WorkspaceLayout) => void;
@@ -78,6 +89,13 @@ interface EditorStoreState {
   showAllParts: () => void;
   hideAllParts: () => void;
 
+  setAnimationMode: (mode: AnimationMode) => void;
+  setAnimationPlaying: (playing: boolean) => void;
+  toggleAnimationPlaying: () => void;
+  setAnimationSpeed: (speed: number) => void;
+  setTurntable: (enabled: boolean) => void;
+  toggleTurntable: () => void;
+
   requestCameraView: (preset: CameraViewPreset) => void;
   requestZoom3d: (factor: number) => void;
 
@@ -86,6 +104,8 @@ interface EditorStoreState {
   setShowNewSkinDialog: (open: boolean) => void;
   setShowImportDialog: (open: boolean) => void;
   setShowExportDialog: (open: boolean) => void;
+  setShowRecentProjectsDialog: (open: boolean) => void;
+  setShowColorAdjustDialog: (open: boolean) => void;
 
   showToast: (text: string, tone?: 'neutral' | 'success' | 'error') => void;
   clearToast: () => void;
@@ -112,10 +132,17 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   cameraRequest: { preset: 'default', seq: 0 },
   zoom3dRequest: { factor: 1, seq: 0 },
 
+  animationMode: 'none',
+  animationPlaying: true,
+  animationSpeed: 1,
+  turntable: false,
+
   showLayerPanel: true,
   showNewSkinDialog: false,
   showImportDialog: false,
   showExportDialog: false,
+  showRecentProjectsDialog: false,
+  showColorAdjustDialog: false,
   toast: null,
 
   setLayout: (layout) => set({ layout }),
@@ -142,7 +169,15 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
   updateViewport: (partial) =>
     set((s) => ({
-      viewport: { ...s.viewport, ...partial },
+      viewport: {
+        ...s.viewport,
+        ...partial,
+        // Keep active animation on Default pose rather than allowing a conflicting static pose
+        pose:
+          s.animationMode !== 'none'
+            ? DEFAULT_POSE_ID
+            : (partial.pose ?? s.viewport.pose),
+      },
     })),
 
   setBackgroundPreset: (backgroundPreset) =>
@@ -157,7 +192,9 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
   setPose: (pose) =>
     set((s) => ({
-      viewport: { ...s.viewport, pose },
+      viewport: s.viewport.pose === pose ? s.viewport : { ...s.viewport, pose },
+      // Selecting or restoring a static pose exits any active animation cleanly
+      animationMode: 'none',
     })),
 
   togglePartVisibility: (part) =>
@@ -171,6 +208,51 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   showAllParts: () => set({ partVisibility: createAllPartsVisibility(true) }),
 
   hideAllParts: () => set({ partVisibility: createAllPartsVisibility(false) }),
+
+  setAnimationMode: (animationMode) =>
+    set((s) => {
+      const next = resolveAnimationModeTransition(
+        {
+          pose: s.viewport.pose,
+          animationMode: s.animationMode,
+          animationPlaying: s.animationPlaying,
+        },
+        animationMode,
+        DEFAULT_POSE_ID,
+      );
+      return {
+        animationMode: next.animationMode,
+        animationPlaying: next.animationPlaying,
+        ...(s.viewport.pose !== next.pose
+          ? { viewport: { ...s.viewport, pose: next.pose } }
+          : {}),
+      };
+    }),
+  setAnimationPlaying: (animationPlaying) =>
+    set((s) => ({
+      animationPlaying,
+      ...(animationPlaying &&
+      s.animationMode !== 'none' &&
+      s.viewport.pose !== DEFAULT_POSE_ID
+        ? { viewport: { ...s.viewport, pose: DEFAULT_POSE_ID } }
+        : {}),
+    })),
+  toggleAnimationPlaying: () =>
+    set((s) => {
+      const nextPlaying = !s.animationPlaying;
+      return {
+        animationPlaying: nextPlaying,
+        ...(nextPlaying &&
+        s.animationMode !== 'none' &&
+        s.viewport.pose !== DEFAULT_POSE_ID
+          ? { viewport: { ...s.viewport, pose: DEFAULT_POSE_ID } }
+          : {}),
+      };
+    }),
+  setAnimationSpeed: (animationSpeed) =>
+    set({ animationSpeed: Math.max(0.25, Math.min(3, animationSpeed)) }),
+  setTurntable: (turntable) => set({ turntable }),
+  toggleTurntable: () => set((s) => ({ turntable: !s.turntable })),
 
   requestCameraView: (preset) =>
     set((s) => ({
@@ -187,6 +269,8 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   setShowNewSkinDialog: (showNewSkinDialog) => set({ showNewSkinDialog }),
   setShowImportDialog: (showImportDialog) => set({ showImportDialog }),
   setShowExportDialog: (showExportDialog) => set({ showExportDialog }),
+  setShowRecentProjectsDialog: (showRecentProjectsDialog) => set({ showRecentProjectsDialog }),
+  setShowColorAdjustDialog: (showColorAdjustDialog) => set({ showColorAdjustDialog }),
 
   showToast: (text, tone = 'neutral') => {
     if (toastTimer) window.clearTimeout(toastTimer);

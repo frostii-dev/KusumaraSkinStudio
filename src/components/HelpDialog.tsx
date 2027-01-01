@@ -35,21 +35,27 @@ const SHORTCUT_GROUPS: Array<{
     icon: <Paintbrush className="h-3.5 w-3.5 text-[#a3e635]" />,
     items: [
       { keys: 'P / B / A / E', action: 'Pencil / Brush / Pixel Perfect / Eraser' },
+      { keys: 'O / Q / Y', action: 'Outline / Cluster / Edge Highlight' },
       { keys: 'U / H / J / C', action: 'Blend / Shading / Smudge / Clone' },
-      { keys: 'G / K / W / I', action: 'Bucket / Gradient / Replace / Eyedropper' },
+      { keys: 'T / N / Shift+N', action: 'Pattern Stamp / Noise / Pixel Scatter' },
+      { keys: 'G / K / W / Shift+W / I', action: 'Bucket / Gradient / Replace / Remap / Eyedropper' },
       { keys: '[ / ]', action: 'Decrease / Increase brush size' },
       { keys: 'X', action: 'Swap foreground & background colors' },
       { keys: 'S', action: 'Toggle mirror symmetry' },
     ],
   },
   {
-    title: 'Navigation & Layers',
+    title: 'Selection, Transform & Layers',
     icon: <Layers className="h-3.5 w-3.5 text-[#a3e635]" />,
     items: [
+      { keys: 'M / V / F', action: 'Select / Move & Transform / Fill Selection' },
+      { keys: 'Ctrl + T', action: 'Transform selected pixels (Rotate / Resize / Flip)' },
+      { keys: 'Ctrl + C / X / V', action: 'Copy / Cut / Paste selection' },
+      { keys: 'Enter / Esc', action: 'Apply / Cancel active transform (or Deselect)' },
+      { keys: 'Del', action: 'Clear pixels inside selection' },
       { keys: '1 / 2', action: 'Target Inner / Outer UV guides' },
       { keys: '+ / -', action: 'Zoom active pane in / out' },
       { keys: 'Space + Drag', action: 'Pan 2D canvas' },
-      { keys: 'Esc', action: 'Clear selection / cancel drag' },
       { keys: 'Double-click layer', action: 'Rename layer inline' },
       { keys: 'Drag layer to Trash', action: 'Delete layer (Undo restores it)' },
     ],
@@ -74,7 +80,7 @@ export const HelpDialog: React.FC<HelpDialogProps> = ({ open, onOpenChange }) =>
           {SHORTCUT_GROUPS.map((group) => (
             <div
               key={group.title}
-              className="rounded-md border border-[#2b303a] bg-[#14171c] p-2.5"
+              className="rounded-none border border-[#2b303a] bg-[#14171c] p-2.5"
             >
               <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#e8ecf2]">
                 {group.icon}
@@ -87,7 +93,7 @@ export const HelpDialog: React.FC<HelpDialogProps> = ({ open, onOpenChange }) =>
                     className="flex items-center justify-between gap-3 text-[11px]"
                   >
                     <span className="text-[#98a2b1]">{item.action}</span>
-                    <kbd className="shrink-0 rounded-[3px] border border-[#343c4b] bg-[#1b2028] px-1.5 py-0.5 font-[var(--font-mono)] text-[9px] text-[#d5dce6]">
+                    <kbd className="studio-kbd">
                       {item.keys}
                     </kbd>
                   </div>

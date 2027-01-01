@@ -8,6 +8,7 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
 import { formatKsspFileName } from '../engine/projectFormat';
 
 interface SaveProjectAsDialogProps {
@@ -56,13 +57,12 @@ export const SaveProjectAsDialog: React.FC<SaveProjectAsDialogProps> = ({
         <form onSubmit={handleSubmit} className="space-y-3.5 pt-1">
           <label className="flex flex-col gap-1 text-[11px] text-[#8f98a6]">
             File Name
-            <input
+            <Input
               type="text"
               autoFocus
               value={fileName}
               onChange={(e) => setFileName(e.target.value)}
               aria-label="Project file name"
-              className="h-8 rounded-md border border-[#2b303a] bg-[#121417] px-2.5 text-xs text-[#e8ecf2] focus:border-[#84cc16] focus:outline-none"
             />
             <span className="font-[var(--font-mono)] text-[10px] text-[#6d7787]">
               Output: {previewName}

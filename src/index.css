@@ -42,7 +42,23 @@
   --border: #2b303a;
   --input: #2b303a;
   --ring: #84cc16;
-  --radius: 0.375rem;
+
+  /* Unified Square-Corner Design System Tokens */
+  --radius: 0px;
+  --control-radius: 0px;
+  --control-height-xs: 1.5rem;
+  --control-height-sm: 1.75rem;
+  --control-height-md: 2rem;
+  --surface-canvas: #121417;
+  --surface-chrome: #16191e;
+  --surface-panel: #191c21;
+  --surface-elevated: #21252c;
+  --surface-hover: #242931;
+  --surface-selected: #1c2418;
+  --border-subtle: #262b34;
+  --border-default: #2b303a;
+  --border-hover: #3e4654;
+  --border-active: #84cc16;
 }
 
 @layer base {
@@ -65,6 +81,28 @@
   button,
   [role="button"] {
     cursor: pointer;
+  }
+}
+
+@layer components {
+  .studio-menu-item {
+    @apply flex w-full items-center justify-between gap-2 rounded-none border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium text-[#d5dce6] transition-colors hover:border-[#343b48] hover:bg-[#242931] active:bg-[#2b313b] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#84cc16] disabled:pointer-events-none disabled:opacity-40;
+  }
+
+  .studio-menu-item-active {
+    @apply border-[#84cc16]/65 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_2px_0_0_0_#84cc16];
+  }
+
+  .studio-menu-item-accent {
+    @apply text-[#bef264] hover:border-[#84cc16]/55 hover:bg-[#1c2418] active:bg-[#24301e];
+  }
+
+  .studio-menu-item-destructive {
+    @apply text-[#fca5a5] hover:border-[#ef4444]/45 hover:bg-[#2b1a1a] active:bg-[#382020];
+  }
+
+  .studio-kbd {
+    @apply shrink-0 rounded-none border border-[#343c4b] bg-[#1b2028] px-1.5 py-0.5 font-[var(--font-mono)] text-[9px] text-[#d5dce6];
   }
 }
 
@@ -96,7 +134,7 @@
 
 ::-webkit-scrollbar-thumb {
   background: #303641;
-  border-radius: 3px;
+  border-radius: 0px;
 }
 
 ::-webkit-scrollbar-thumb:hover {

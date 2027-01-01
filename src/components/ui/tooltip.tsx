@@ -278,7 +278,7 @@ export const TooltipContent = React.forwardRef<
         updatePositionStrategy={updatePositionStrategy}
         sticky={sticky}
         className={cn(
-          'pointer-events-none z-[80] max-w-[240px] select-none rounded-md border border-[#323945] bg-[#14171b]/98 px-2 py-1 text-[11px] font-medium leading-snug text-[#e8ecf2] shadow-xl shadow-black/50',
+          'pointer-events-none z-[80] max-w-[240px] select-none rounded-none border border-[#343b48] bg-[#14171b]/98 px-2 py-1 text-[11px] font-medium leading-snug text-[#e8ecf2] shadow-xl shadow-black/50',
           className,
         )}
         {...props}
@@ -297,7 +297,7 @@ export const TooltipLabel: React.FC<{
     <span className="flex items-center gap-1.5 whitespace-nowrap">
       <span>{label}</span>
       {shortcut && (
-        <kbd className="rounded-[3px] border border-[#384152] bg-[#1e232b] px-1 py-px font-[var(--font-mono)] text-[9px] font-normal text-[#9fb0c8]">
+        <kbd className="rounded-none border border-[#384152] bg-[#1e232b] px-1 py-px font-[var(--font-mono)] text-[9px] font-normal text-[#9fb0c8]">
           {shortcut}
         </kbd>
       )}

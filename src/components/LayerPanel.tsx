@@ -13,6 +13,7 @@ import {
   Merge,
   MoreHorizontal,
   Plus,
+  Sliders,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -26,6 +27,8 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Slider } from './ui/slider';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { CustomSelect } from './ui/select';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { BLEND_MODE_OPTIONS } from '../engine/layerCompositor';
 import {
@@ -37,7 +40,7 @@ import {
   type LayerRowRect,
 } from '../engine/layerDrag';
 import { SKIN_WIDTH, getSkinHeight } from '../engine/SkinTexture';
-import { layerBuffers, useSkinStore } from '../stores/skinStore';
+import { checkSelectedLayerEditable, layerBuffers, useSkinStore } from '../stores/skinStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { LayerBlendMode, SkinFormat, SkinLayer } from '../types/skin';
 import { cn } from '../lib/utils';
@@ -93,7 +96,7 @@ const LayerThumbnail: React.FC<{
       width={32}
       height={32}
       aria-hidden="true"
-      className="h-8 w-8 shrink-0 rounded-[4px] border border-[#2f3641] checkerboard-dark pixelated"
+      className="h-8 w-8 shrink-0 rounded-none border border-[#2f3641] checkerboard-dark pixelated"
     />
   );
 };
@@ -140,6 +143,21 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
 
   const showToast = useEditorStore((s) => s.showToast);
   const setShowImportDialog = useEditorStore((s) => s.setShowImportDialog);
+  const setShowColorAdjustDialog = useEditorStore((s) => s.setShowColorAdjustDialog);
+
+  const openColorAdjustForLayer = (layerId?: string) => {
+    if (layerId) {
+      useSkinStore.getState().selectLayer(layerId);
+    }
+    const editable = checkSelectedLayerEditable();
+    if (!editable.ok) {
+      showToast(editable.reason || 'Selected layer cannot be adjusted.', 'error');
+      return;
+    }
+    setMenuOpen(false);
+    setRowMenuId(null);
+    setShowColorAdjustDialog(true);
+  };
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -382,8 +400,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
     if (editingId === layer.id) return;
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
-    // Do not start drags from interactive child controls (eye, lock, menu, input)
-    if (target?.closest('button, input, select, [role="menuitem"]')) return;
+    // Do not start drags from interactive child controls (eye, lock, menu, input, combobox)
+    if (target?.closest('button, input, select, [role="combobox"], [role="menuitem"]')) return;
 
     e.stopPropagation();
     dragSessionRef.current = {
@@ -512,7 +530,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 onClick={() => createLayer()}
                 aria-label="Create new layer"
                 data-testid="layer-create-btn"
-                className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#a3e635]"
+                className="flex h-6 w-6 items-center justify-center rounded-none border border-transparent text-[#98a2b1] transition-colors hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#a3e635] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -529,7 +547,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 onClick={handleImportClick}
                 aria-label="Import skin as new layer"
                 data-testid="layer-import-btn"
-                className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#a3e635]"
+                className="flex h-6 w-6 items-center justify-center rounded-none border border-transparent text-[#98a2b1] transition-colors hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#a3e635] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
               >
                 <ImagePlus className="h-3.5 w-3.5" />
               </button>
@@ -548,10 +566,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 aria-pressed={Boolean(isolatedLayerId)}
                 data-testid="layer-isolate-btn"
                 className={cn(
-                  'flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors',
+                  'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   isolatedLayerId
-                    ? 'bg-[#2e2412] text-[#fbbf24]'
-                    : 'text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                    ? 'border-[#f59e0b]/70 bg-[#2e2412] text-[#fbbf24] shadow-[inset_0_-2px_0_0_#f59e0b]'
+                    : 'border-transparent text-[#98a2b1] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2]',
                 )}
               >
                 <Focus className="h-3.5 w-3.5" />
@@ -566,14 +584,20 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           </Tooltip>
 
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-            <Tooltip>
+            <Tooltip open={menuOpen ? false : undefined}>
               <TooltipTrigger asChild>
                 <PopoverTrigger asChild>
                   <button
                     type="button"
                     aria-label="Layer stack actions"
+                    aria-expanded={menuOpen}
                     data-testid="layer-stack-menu-btn"
-                    className="flex h-6 w-6 items-center justify-center rounded-[4px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                    className={cn(
+                      'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      menuOpen
+                        ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264]'
+                        : 'border-transparent text-[#98a2b1] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                    )}
                   >
                     <MoreHorizontal className="h-3.5 w-3.5" />
                   </button>
@@ -595,7 +619,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       if (!res.ok) showToast(res.reason || 'Could not add Base Skin', 'error');
                       else showToast('Added new Base Skin layer', 'success');
                     }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] font-medium text-[#bef264] hover:bg-[#1f2918]"
+                    className="studio-menu-item studio-menu-item-accent justify-start px-2"
                   >
                     <Plus className="h-3.5 w-3.5 text-[#a3e635]" />
                     <span>Add Base Skin</span>
@@ -605,9 +629,20 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               )}
               <button
                 type="button"
+                data-testid="layer-stack-adjust-colors-btn"
+                disabled={!selectedLayer || selectedLayer.locked}
+                onClick={() => openColorAdjustForLayer(selectedLayer?.id)}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Sliders className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>Adjust Colors…</span>
+              </button>
+              <div className="my-1 h-px bg-[#262b34]" />
+              <button
+                type="button"
                 disabled={!canMergeDownSelected}
                 onClick={() => selectedLayer && requestMergeDown(selectedLayer)}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931] disabled:cursor-not-allowed disabled:opacity-40"
+                className="studio-menu-item justify-start px-2"
               >
                 <Merge className="h-3.5 w-3.5" />
                 <span>Merge Down</span>
@@ -619,7 +654,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   setMenuOpen(false);
                   setConfirmAction({ kind: 'merge-visible', count: visibleLayersCount });
                 }}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931] disabled:cursor-not-allowed disabled:opacity-40"
+                className="studio-menu-item justify-start px-2"
               >
                 <Layers className="h-3.5 w-3.5" />
                 <span>Merge Visible</span>
@@ -631,7 +666,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   setMenuOpen(false);
                   setConfirmAction({ kind: 'flatten', count: layers.length });
                 }}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931] disabled:cursor-not-allowed disabled:opacity-40"
+                className="studio-menu-item justify-start px-2"
               >
                 <Layers className="h-3.5 w-3.5" />
                 <span>Flatten Image</span>
@@ -641,7 +676,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 type="button"
                 disabled={!selectedLayer || selectedLayer.locked}
                 onClick={handleClear}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] text-[#fca5a5] hover:bg-[#2b1a1a] disabled:cursor-not-allowed disabled:opacity-40"
+                className="studio-menu-item studio-menu-item-destructive justify-start px-2"
               >
                 <Eraser className="h-3.5 w-3.5" />
                 <span>Clear Active Layer</span>
@@ -660,7 +695,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           <button
             type="button"
             onClick={exitIsolation}
-            className="shrink-0 rounded-[3px] border border-[#f59e0b]/40 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24] hover:bg-[#f59e0b]/15"
+            className="shrink-0 rounded-none border border-[#f59e0b]/45 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24] hover:bg-[#f59e0b]/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f59e0b]"
           >
             Exit
           </button>
@@ -671,21 +706,20 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
       {selectedLayer && (
         <div className="shrink-0 space-y-2 border-b border-[#262b34] bg-[#13161b] px-2.5 py-2">
           <div className="flex items-center gap-2">
-            <select
-              aria-label="Layer blend mode"
-              data-testid="layer-blend-select"
+            <CustomSelect
+              ariaLabel="Layer blend mode"
+              triggerTestId="layer-blend-select"
+              size="xs"
+              className="min-w-0 flex-1 text-[11px]"
               value={selectedLayer.blendMode}
-              onChange={(e) =>
-                setLayerBlendMode(selectedLayer.id, e.target.value as LayerBlendMode)
+              onValueChange={(val) =>
+                setLayerBlendMode(selectedLayer.id, val as LayerBlendMode)
               }
-              className="h-6 min-w-0 flex-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-1.5 text-[11px] text-[#e8ecf2] focus:border-[#84cc16] focus:outline-none"
-            >
-              {BLEND_MODE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              options={BLEND_MODE_OPTIONS.map((opt) => ({
+                value: opt.id,
+                label: opt.label,
+              }))}
+            />
 
             <span
               data-testid="layer-opacity-value"
@@ -744,10 +778,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 selectLayer(layer.id);
               }}
               className={cn(
-                'group relative flex items-center gap-1.5 rounded-[5px] border px-1.5 py-1.5 transition-colors select-none touch-none',
+                'group relative flex items-center gap-1.5 rounded-none border px-1.5 py-1.5 transition-colors select-none touch-none',
                 isSelected
-                  ? 'border-[#84cc16]/60 bg-[#1c2319]'
-                  : 'border-transparent bg-[#1a1e24]/60 hover:border-[#2e3542] hover:bg-[#1f242c]',
+                  ? 'border-[#84cc16]/75 bg-[#1c2319] shadow-[inset_2px_0_0_0_#84cc16]'
+                  : 'border-[#262b34]/70 bg-[#1a1e24]/60 hover:border-[#343b48] hover:bg-[#1f242c]',
                 isDimmedByIsolation && 'opacity-45',
                 isBeingDragged && 'opacity-35 ring-1 ring-[#a3e635]/60',
                 !isEditing && 'cursor-grab active:cursor-grabbing',
@@ -773,10 +807,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       toggleLayerVisibility(layer.id);
                     }}
                     className={cn(
-                      'flex h-6 w-5 shrink-0 items-center justify-center rounded-[3px] transition-colors',
+                      'flex h-6 w-5 shrink-0 items-center justify-center rounded-none border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                       layer.visible && !isDimmedByIsolation
-                        ? 'text-[#a3e635] hover:bg-[#2a3228]'
-                        : 'text-[#5b6474] hover:bg-[#242931] hover:text-[#98a2b1]',
+                        ? 'text-[#a3e635] hover:border-[#4b6b28] hover:bg-[#2a3228]'
+                        : 'text-[#5b6474] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#98a2b1]',
                     )}
                   >
                     {layer.visible ? (
@@ -807,9 +841,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 }}
               >
                 {isEditing ? (
-                  <input
+                  <Input
                     type="text"
+                    size="xs"
                     autoFocus
+                    aria-label="Rename layer"
                     value={editingName}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => setEditingName(e.target.value)}
@@ -819,7 +855,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       if (e.key === 'Enter') commitRename(layer.id);
                       if (e.key === 'Escape') setEditingId(null);
                     }}
-                    className="h-5 w-full rounded-[3px] border border-[#84cc16] bg-[#121417] px-1 text-[11px] text-[#e8ecf2] focus:outline-none"
+                    className="h-5 border-[#84cc16] px-1 text-[11px]"
                   />
                 ) : (
                   <>
@@ -833,7 +869,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                         {layer.name}
                       </span>
                       {layer.isBase && (
-                        <span className="shrink-0 rounded-[2px] border border-[#323945] px-1 text-[8px] font-medium uppercase tracking-wider text-[#7c8796]">
+                        <span className="shrink-0 rounded-none border border-[#323945] px-1 text-[8px] font-medium uppercase tracking-wider text-[#7c8796]">
                           Base
                         </span>
                       )}
@@ -857,10 +893,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   toggleLayerLock(layer.id);
                 }}
                 className={cn(
-                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] transition-colors',
+                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-none border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   layer.locked
-                    ? 'text-[#fbbf24] hover:bg-[#2a2417]'
-                    : 'text-[#555e6e] opacity-0 group-hover:opacity-100 hover:bg-[#242931] hover:text-[#c5ccd7]',
+                    ? 'text-[#fbbf24] hover:border-[#f59e0b]/45 hover:bg-[#2a2417]'
+                    : 'text-[#555e6e] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#c5ccd7]',
                 )}
               >
                 {layer.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
@@ -876,7 +912,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                     type="button"
                     aria-label={`More actions for ${layer.name}`}
                     onClick={(e) => e.stopPropagation()}
-                    className="flex h-5 w-4 shrink-0 items-center justify-center rounded-[3px] text-[#6d7787] opacity-0 group-hover:opacity-100 hover:bg-[#242931] hover:text-[#e8ecf2]"
+                    className="flex h-5 w-4 shrink-0 items-center justify-center rounded-none border border-transparent text-[#6d7787] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                   >
                     <MoreHorizontal className="h-3 w-3" />
                   </button>
@@ -890,14 +926,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   <button
                     type="button"
                     onClick={() => beginRename(layer)}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+                    className="studio-menu-item justify-start px-2 py-1"
                   >
                     <span>Rename</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDuplicate(layer)}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+                    className="studio-menu-item justify-start px-2 py-1"
                   >
                     <span>Duplicate</span>
                   </button>
@@ -907,7 +943,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       setRowMenuId(null);
                       toggleIsolateLayer(layer.id);
                     }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+                    className="studio-menu-item justify-start px-2 py-1"
                   >
                     <span>{isolatedLayerId === layer.id ? 'Exit Isolate' : 'Isolate'}</span>
                   </button>
@@ -917,15 +953,23 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       setRowMenuId(null);
                       toggleLayerLock(layer.id);
                     }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931]"
+                    className="studio-menu-item justify-start px-2 py-1"
                   >
                     <span>{layer.locked ? 'Unlock' : 'Lock'}</span>
                   </button>
                   <button
                     type="button"
+                    disabled={layer.locked}
+                    onClick={() => openColorAdjustForLayer(layer.id)}
+                    className="studio-menu-item justify-start px-2 py-1"
+                  >
+                    <span>Adjust Colors…</span>
+                  </button>
+                  <button
+                    type="button"
                     disabled={layerIdx <= 0}
                     onClick={() => requestMergeDown(layer)}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-[#d5dce6] hover:bg-[#242931] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="studio-menu-item justify-start px-2 py-1"
                   >
                     <span>Merge Down</span>
                   </button>
@@ -934,7 +978,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                     type="button"
                     disabled={!canDeleteLayer(layer, layers.length).allowed}
                     onClick={() => handleDelete(layer)}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-[#fca5a5] hover:bg-[#2b1a1a] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="studio-menu-item studio-menu-item-destructive justify-start px-2 py-1"
                   >
                     <span>Delete</span>
                   </button>
@@ -964,7 +1008,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               top: clampedY - 2,
             }}
           >
-            <span className="h-2 w-2 rounded-full border-2 border-[#a3e635] bg-[#16191e]" />
+            <span className="h-2 w-2 rounded-none border-2 border-[#a3e635] bg-[#16191e]" />
             <span className="h-[2px] flex-1 bg-[#a3e635] shadow-[0_0_6px_rgba(163,230,53,0.7)]" />
           </div>
         );
@@ -974,7 +1018,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
       {activeDrag && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed z-[76] flex items-center gap-1.5 rounded-md border border-[#84cc16]/75 bg-[#192016]/95 px-2.5 py-1 text-[11px] font-medium text-[#e8ecf2] shadow-2xl shadow-black/70"
+          className="pointer-events-none fixed z-[76] flex items-center gap-1.5 rounded-none border border-[#84cc16]/75 bg-[#192016]/95 px-2.5 py-1 text-[11px] font-medium text-[#e8ecf2] shadow-2xl shadow-black/70"
           style={{
             left: activeDrag.pointerX + 12,
             top: activeDrag.pointerY - 12,
@@ -985,7 +1029,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           {activeDrag.overTrash && (
             <span
               className={cn(
-                'ml-1 rounded-[3px] px-1 py-px text-[9px] font-semibold uppercase',
+                'ml-1 rounded-none px-1 py-px text-[9px] font-semibold uppercase',
                 activeDrag.canTrash
                   ? 'bg-[#ef4444]/20 text-[#fca5a5]'
                   : 'bg-[#f59e0b]/20 text-[#fde68a]',
@@ -1007,7 +1051,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 aria-label="Duplicate selected layer"
                 data-testid="layer-duplicate-btn"
                 onClick={() => selectedLayer && handleDuplicate(selectedLayer)}
-                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                className="flex h-7 w-7 items-center justify-center rounded-none border border-transparent text-[#98a2b1] transition-colors hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
               >
                 <Copy className="h-3.5 w-3.5" />
               </button>
@@ -1029,7 +1073,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                   aria-label="Merge selected layer down"
                   data-testid="layer-merge-down-btn"
                   onClick={() => selectedLayer && requestMergeDown(selectedLayer)}
-                  className="flex h-7 w-7 items-center justify-center rounded-[4px] text-[#98a2b1] hover:bg-[#242931] hover:text-[#e8ecf2] disabled:cursor-not-allowed disabled:opacity-35"
+                  className="flex h-7 w-7 items-center justify-center rounded-none border border-transparent text-[#98a2b1] transition-colors hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16] disabled:cursor-not-allowed disabled:opacity-35"
                 >
                   <Merge className="h-3.5 w-3.5" />
                 </button>
@@ -1063,7 +1107,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 }
                 onClick={() => selectedLayer && handleDelete(selectedLayer)}
                 className={cn(
-                  'flex h-7 items-center justify-center gap-1 rounded-[5px] border px-2 text-[10px] font-medium transition-all',
+                  'flex h-7 items-center justify-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   activeDrag?.overTrash
                     ? activeDrag.canTrash
                       ? 'scale-105 border-[#ef4444]/80 bg-[#3a1616] text-[#fca5a5] shadow-[0_0_12px_rgba(239,68,68,0.35)]'
@@ -1072,7 +1116,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                       ? activeDrag?.canTrash
                         ? 'border-dashed border-[#ef4444]/40 bg-[#231414]/60 text-[#fca5a5]'
                         : 'border-dashed border-[#5a503a] text-[#8f8368]'
-                      : 'border-transparent text-[#98a2b1] hover:bg-[#2b1a1a] hover:text-[#f87171] disabled:cursor-not-allowed disabled:opacity-35',
+                      : 'border-transparent text-[#98a2b1] hover:border-[#7f1d1d] hover:bg-[#2b1a1a] hover:text-[#f87171] disabled:cursor-not-allowed disabled:opacity-35',
                 )}
               >
                 {activeDrag?.overTrash && !activeDrag.canTrash ? (

@@ -3,6 +3,7 @@ import { Axis3d, Grid3x3 } from 'lucide-react';
 import { Slider } from './ui/slider';
 import { Switch } from './ui/switch';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
+import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { useEditorStore } from '../stores/editorStore';
 import type {
   BackgroundPreset,
@@ -59,34 +60,29 @@ export const ViewSettingsPanel: React.FC = () => {
       {/* Lighting Mode */}
       <div className="space-y-1.5">
         <span className="text-[11px] font-medium text-[#8f98a6]">Lighting</span>
-        <div
+        <SegmentedGroup
           role="group"
           aria-label="Lighting mode"
-          className="grid grid-cols-3 gap-1 rounded-md border border-[#2b303a] bg-[#121417] p-0.5"
+          className="grid grid-cols-3"
         >
           {LIGHTING_MODES.map((mode) => (
             <Tooltip key={mode.id}>
               <TooltipTrigger asChild>
-                <button
-                  type="button"
+                <SegmentedButton
+                  size="sm"
+                  selected={lighting.preset === mode.id}
                   onClick={() => setLightingPreset(mode.id)}
                   aria-pressed={lighting.preset === mode.id}
-                  className={cn(
-                    'h-6 rounded-[4px] text-[10px] font-medium transition-colors whitespace-nowrap',
-                    lighting.preset === mode.id
-                      ? 'bg-[#262c36] text-[#a3e635]'
-                      : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                  )}
                 >
                   {mode.label}
-                </button>
+                </SegmentedButton>
               </TooltipTrigger>
               <TooltipContent side="top">
                 <TooltipLabel label={`${mode.label} Lighting`} description={mode.title} />
               </TooltipContent>
             </Tooltip>
           ))}
-        </div>
+        </SegmentedGroup>
       </div>
 
       {/* 3D Pixel Grid */}
@@ -134,15 +130,15 @@ export const ViewSettingsPanel: React.FC = () => {
                   onClick={() => setBackgroundPreset(bg.id)}
                   aria-pressed={viewport.backgroundPreset === bg.id}
                   className={cn(
-                    'flex flex-col items-center gap-1 rounded-[4px] border p-1 text-[9px] font-medium transition-colors',
+                    'flex flex-col items-center gap-1 rounded-none border p-1 text-[9px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                     viewport.backgroundPreset === bg.id
-                      ? 'border-[#84cc16]/60 bg-[#84cc16]/12 text-[#a3e635]'
-                      : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] hover:text-[#e8ecf2]',
+                      ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                      : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] font-medium hover:border-[#3e4654] hover:text-[#e8ecf2]',
                   )}
                 >
                   <span
                     className={cn(
-                      'h-3 w-full rounded-[2px] border border-[#3a414e]',
+                      'h-3 w-full rounded-none border border-[#3a414e]',
                       bg.swatch === 'checker' && 'checkerboard-dark',
                     )}
                     style={
@@ -173,7 +169,7 @@ export const ViewSettingsPanel: React.FC = () => {
               value={viewport.customBackground}
               onChange={(e) => updateViewport({ customBackground: e.target.value })}
               aria-label="Custom background color"
-              className="h-6 w-14 cursor-pointer rounded border border-[#2b303a] bg-transparent p-0"
+              className="h-6 w-14 cursor-pointer rounded-none border border-[#2b303a] bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
             />
           </div>
         )}
@@ -187,10 +183,10 @@ export const ViewSettingsPanel: React.FC = () => {
             onClick={() => updateViewport({ showGrid: !viewport.showGrid })}
             aria-pressed={viewport.showGrid}
             className={cn(
-              'flex h-7 items-center justify-center gap-1.5 rounded-[4px] border text-[10px] font-medium transition-colors',
+              'flex h-7 items-center justify-center gap-1.5 rounded-none border text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
               viewport.showGrid
-                ? 'border-[#84cc16]/45 bg-[#20261e] text-[#a3e635]'
-                : 'border-[#2b303a] bg-[#14171c] text-[#8f98a6] hover:text-[#e8ecf2]',
+                ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                : 'border-[#2b303a] bg-[#14171c] text-[#8f98a6] font-medium hover:border-[#3e4654] hover:text-[#e8ecf2]',
             )}
           >
             <Grid3x3 className="h-3 w-3" />
@@ -201,10 +197,10 @@ export const ViewSettingsPanel: React.FC = () => {
             onClick={() => updateViewport({ showAxes: !viewport.showAxes })}
             aria-pressed={viewport.showAxes}
             className={cn(
-              'flex h-7 items-center justify-center gap-1.5 rounded-[4px] border text-[10px] font-medium transition-colors',
+              'flex h-7 items-center justify-center gap-1.5 rounded-none border text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
               viewport.showAxes
-                ? 'border-[#84cc16]/45 bg-[#20261e] text-[#a3e635]'
-                : 'border-[#2b303a] bg-[#14171c] text-[#8f98a6] hover:text-[#e8ecf2]',
+                ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                : 'border-[#2b303a] bg-[#14171c] text-[#8f98a6] font-medium hover:border-[#3e4654] hover:text-[#e8ecf2]',
             )}
           >
             <Axis3d className="h-3 w-3" />
@@ -222,7 +218,7 @@ export const ViewSettingsPanel: React.FC = () => {
               key={v.id}
               type="button"
               onClick={() => requestCameraView(v.id)}
-              className="h-6 rounded-[4px] border border-[#2b303a] bg-[#14171c] text-[10px] font-medium text-[#98a2b1] transition-colors hover:border-[#3a4250] hover:text-[#e8ecf2]"
+              className="h-6 rounded-none border border-[#2b303a] bg-[#14171c] text-[10px] font-medium text-[#98a2b1] transition-colors hover:border-[#3e4654] hover:bg-[#1e232b] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
             >
               {v.label}
             </button>

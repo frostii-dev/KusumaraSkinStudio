@@ -84,10 +84,10 @@ export const PartsVisibilityPanel: React.FC = () => {
                   aria-label={`${isVisible ? 'Hide' : 'Show'} ${part.ariaName}`}
                   aria-pressed={isVisible}
                   className={cn(
-                    'flex h-8 items-center justify-between gap-1 rounded-md border px-2 text-left transition-colors',
+                    'flex h-8 items-center justify-between gap-1 rounded-none border px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                     isVisible
-                      ? 'border-[#84cc16]/35 bg-[#20261e] text-[#e8ecf2] hover:border-[#84cc16]/55'
-                      : 'border-[#2b303a] bg-[#14171c] text-[#687382] hover:border-[#373e4b] hover:text-[#98a2b1]',
+                      ? 'border-[#84cc16]/65 bg-[#1c2418] text-[#e8ecf2] shadow-[inset_2px_0_0_0_#84cc16] hover:border-[#84cc16]'
+                      : 'border-[#2b303a] bg-[#14171c] text-[#687382] hover:border-[#3e4654] hover:text-[#98a2b1]',
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
@@ -120,7 +120,7 @@ export const PartsVisibilityPanel: React.FC = () => {
           type="button"
           onClick={showAllParts}
           disabled={allShown}
-          className="h-6 rounded-[4px] border border-[#2b303a] bg-[#16191e] text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3a4250] hover:text-[#e8ecf2] disabled:cursor-not-allowed disabled:opacity-40"
+          className="h-6 rounded-none border border-[#2b303a] bg-[#16191e] text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:bg-[#1e232b] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16] disabled:cursor-not-allowed disabled:opacity-40"
         >
           Show All
         </button>
@@ -128,7 +128,7 @@ export const PartsVisibilityPanel: React.FC = () => {
           type="button"
           onClick={hideAllParts}
           disabled={allHidden}
-          className="h-6 rounded-[4px] border border-[#2b303a] bg-[#16191e] text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3a4250] hover:text-[#e8ecf2] disabled:cursor-not-allowed disabled:opacity-40"
+          className="h-6 rounded-none border border-[#2b303a] bg-[#16191e] text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:bg-[#1e232b] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16] disabled:cursor-not-allowed disabled:opacity-40"
         >
           Hide All
         </button>

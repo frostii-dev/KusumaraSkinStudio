@@ -11,10 +11,12 @@ import type {
   ShadingDirection,
   ShadingMode,
   SkinFormat,
+  TextureCustomStamp,
   TexturePatternId,
   ToolId,
   ToolSettings,
 } from '../types/skin';
+import { getClusterOffsets } from './skinDesignBrushes';
 import {
   blendSourceOver,
   clampByte,
@@ -597,6 +599,53 @@ export interface TexturePatternDef {
 }
 
 export const BUILTIN_TEXTURE_PATTERNS: Record<Exclude<TexturePatternId, 'custom'>, TexturePatternDef> = {
+  stripes: {
+    size: 4,
+    weights: [
+      1, 1, 0, 0,
+      0, 1, 1, 0,
+      0, 0, 1, 1,
+      1, 0, 0, 1,
+    ],
+  },
+  checkerboard: {
+    size: 4,
+    weights: [
+      1, 0, 1, 0,
+      0, 1, 0, 1,
+      1, 0, 1, 0,
+      0, 1, 0, 1,
+    ],
+  },
+  dots: {
+    size: 4,
+    weights: [
+      1, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 0,
+    ],
+  },
+  crosses: {
+    size: 5,
+    weights: [
+      0, 0, 1, 0, 0,
+      0, 0, 1, 0, 0,
+      1, 1, 1, 1, 1,
+      0, 0, 1, 0, 0,
+      0, 0, 1, 0, 0,
+    ],
+  },
+  diamond: {
+    size: 5,
+    weights: [
+      0, 0, 1, 0, 0,
+      0, 1, 0.4, 1, 0,
+      1, 0.4, 1, 0.4, 1,
+      0, 1, 0.4, 1, 0,
+      0, 0, 1, 0, 0,
+    ],
+  },
   bricks: {
     size: 4,
     weights: [
@@ -633,15 +682,6 @@ export const BUILTIN_TEXTURE_PATTERNS: Record<Exclude<TexturePatternId, 'custom'
       1, 0, 0.4, 0.2,
     ],
   },
-  dots: {
-    size: 4,
-    weights: [
-      1, 0, 0, 0,
-      0, 0, 0, 0,
-      0, 0, 1, 0,
-      0, 0, 0, 0,
-    ],
-  },
 };
 
 export function sampleTexturePatternWeight(
@@ -651,11 +691,15 @@ export function sampleTexturePatternWeight(
   customMatrix: number[],
   scale: number,
   rotationDeg: number,
+  flipH = false,
+  flipV = false,
 ): number {
   const s = Math.max(1, Math.min(3, Math.round(scale)));
   const { rx, ry } = inverseRotatePoint(dx, dy, rotationDeg);
-  const sx = Math.floor(Math.round(rx) / s);
-  const sy = Math.floor(Math.round(ry) / s);
+  const fx = flipH ? -rx : rx;
+  const fy = flipV ? -ry : ry;
+  const sx = Math.floor(Math.round(fx) / s);
+  const sy = Math.floor(Math.round(fy) / s);
 
   if (pattern === 'custom' && customMatrix.length >= 25) {
     const px = mod(sx + 2, 5);
@@ -663,10 +707,37 @@ export function sampleTexturePatternWeight(
     return customMatrix[py * 5 + px] ? 1 : 0;
   }
 
-  const def = BUILTIN_TEXTURE_PATTERNS[pattern === 'custom' ? 'weave' : pattern];
+  const def = BUILTIN_TEXTURE_PATTERNS[pattern === 'custom' ? 'stripes' : pattern];
   const px = mod(sx, def.size);
   const py = mod(sy, def.size);
   return def.weights[py * def.size + px] ?? 0;
+}
+
+function sampleCustomStampRgba(
+  offX: number,
+  offY: number,
+  stamp: TextureCustomStamp,
+  scale: number,
+  rotationDeg: number,
+  flipH: boolean,
+  flipV: boolean,
+): RGBA | null {
+  const s = Math.max(1, Math.min(3, Math.round(scale)));
+  const { rx, ry } = inverseRotatePoint(offX, offY, rotationDeg);
+  const fx = flipH ? -rx : rx;
+  const fy = flipV ? -ry : ry;
+  const sx = Math.floor(Math.round(fx) / s) + Math.floor(stamp.width / 2);
+  const sy = Math.floor(Math.round(fy) / s) + Math.floor(stamp.height / 2);
+  if (sx < 0 || sx >= stamp.width || sy < 0 || sy >= stamp.height) return null;
+  const idx = (sy * stamp.width + sx) * 4;
+  const a = stamp.pixels[idx + 3] ?? 0;
+  if (a <= 0) return null;
+  return {
+    r: stamp.pixels[idx] ?? 0,
+    g: stamp.pixels[idx + 1] ?? 0,
+    b: stamp.pixels[idx + 2] ?? 0,
+    a,
+  };
 }
 
 export function applyTextureBrush(
@@ -681,11 +752,52 @@ export function applyTextureBrush(
   ctx: PaintContext,
   changeMap: Map<number, PixelChange>,
   clipRect?: RegionRect,
+  flipH = false,
+  flipV = false,
+  customStamp: TextureCustomStamp | null = null,
 ): boolean {
   let mutated = false;
   const seen = new Set<number>();
+  const s = Math.max(1, Math.min(3, Math.round(scale)));
 
   for (const center of centers) {
+    if (pattern === 'custom' && customStamp && customStamp.width > 0 && customStamp.height > 0) {
+      const spanW = customStamp.width * s;
+      const spanH = customStamp.height * s;
+      const maxRadius = Math.ceil(Math.max(spanW, spanH) / 2) + 1;
+      for (let oy = -maxRadius; oy <= maxRadius; oy++) {
+        for (let ox = -maxRadius; ox <= maxRadius; ox++) {
+          const sampled = sampleCustomStampRgba(
+            ox,
+            oy,
+            customStamp,
+            s,
+            rotationDeg,
+            flipH,
+            flipV,
+          );
+          if (!sampled || sampled.a <= 0) continue;
+
+          const targets = expandWithSymmetry(center.x + ox, center.y + oy, 1, ctx, clipRect);
+          for (const pt of targets) {
+            const idx = pt.y * SKIN_WIDTH + pt.x;
+            if (seen.has(idx)) continue;
+            seen.add(idx);
+
+            const cur = readPixel(ctx.buffer, pt.x, pt.y);
+            const effOp = Math.max(0.02, Math.min(1, opacity * (sampled.a / 255)));
+            const srcColor: RGBA = { r: sampled.r, g: sampled.g, b: sampled.b, a: 255 };
+            const next =
+              effOp >= 0.999 ? srcColor : blendSourceOver(cur, srcColor, effOp);
+            if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+              mutated = true;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     const offsets = expandBrushFootprint(0, 0, brushSize);
     for (const off of offsets) {
       const weight = sampleTexturePatternWeight(
@@ -695,6 +807,8 @@ export function applyTextureBrush(
         customMatrix,
         scale,
         rotationDeg,
+        flipH,
+        flipV,
       );
       if (weight <= 0.01) continue; // Preserve transparent pattern cells!
 
@@ -1237,6 +1351,39 @@ export function getBrushPreviewPixels(
       : settings.brushSize;
 
   if (tool === 'texture') {
+    const rotDeg =
+      orientation.mode === 'manual' || orientation.mode === 'vertical' || orientation.mode === 'followSurface'
+        ? orientation.angleDeg
+        : settings.brushRotation;
+    if (
+      settings.texturePattern === 'custom' &&
+      settings.textureCustomStamp &&
+      settings.textureCustomStamp.width > 0 &&
+      settings.textureCustomStamp.height > 0
+    ) {
+      const stamp = settings.textureCustomStamp;
+      const s = Math.max(1, Math.min(3, Math.round(settings.textureScale)));
+      const maxRadius = Math.ceil(Math.max(stamp.width * s, stamp.height * s) / 2) + 1;
+      const out: Array<{ x: number; y: number; weight: number }> = [];
+      for (let oy = -maxRadius; oy <= maxRadius; oy++) {
+        for (let ox = -maxRadius; ox <= maxRadius; ox++) {
+          const sampled = sampleCustomStampRgba(
+            ox,
+            oy,
+            stamp,
+            s,
+            rotDeg,
+            settings.textureFlipH,
+            settings.textureFlipV,
+          );
+          if (!sampled || sampled.a <= 0) continue;
+          const pts = expandWithSymmetry(cx + ox, cy + oy, 1, ctx, clipRect);
+          for (const p of pts) out.push({ x: p.x, y: p.y, weight: sampled.a / 255 });
+        }
+      }
+      return out;
+    }
+
     const offsets = expandBrushFootprint(0, 0, size);
     const out: Array<{ x: number; y: number; weight: number }> = [];
     for (const off of offsets) {
@@ -1246,13 +1393,38 @@ export function getBrushPreviewPixels(
         settings.texturePattern,
         settings.textureCustomMatrix,
         settings.textureScale,
-        orientation.mode === 'manual' || orientation.mode === 'vertical' || orientation.mode === 'followSurface'
-          ? orientation.angleDeg
-          : settings.brushRotation,
+        rotDeg,
+        settings.textureFlipH,
+        settings.textureFlipV,
       );
       if (w <= 0.01) continue;
       const pts = expandWithSymmetry(cx + off.x, cy + off.y, 1, ctx, clipRect);
       for (const p of pts) out.push({ x: p.x, y: p.y, weight: w });
+    }
+    return out;
+  }
+
+  if (tool === 'cluster') {
+    const rotDeg =
+      orientation.mode === 'fixed'
+        ? settings.brushRotation
+        : (orientation.angleDeg + settings.brushRotation) % 360;
+    const offsets = getClusterOffsets(
+      settings.clusterShape,
+      settings.clusterSize,
+      settings.clusterCustomMatrix,
+      rotDeg,
+    );
+    const out: Array<{ x: number; y: number; weight: number }> = [];
+    const seen = new Set<number>();
+    for (const off of offsets) {
+      const pts = expandWithSymmetry(cx + off.x, cy + off.y, 1, ctx, clipRect);
+      for (const p of pts) {
+        const idx = p.y * SKIN_WIDTH + p.x;
+        if (seen.has(idx)) continue;
+        seen.add(idx);
+        out.push({ x: p.x, y: p.y, weight: 1 });
+      }
     }
     return out;
   }

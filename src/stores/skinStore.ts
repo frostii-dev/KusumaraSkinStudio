@@ -52,6 +52,10 @@ function createLayerId(): string {
   return `layer-${Date.now().toString(36)}-${nextLayerSeq++}`;
 }
 
+export function createProjectId(): string {
+  return `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 function makeBaseLayer(name = 'Base Skin', isModified = false): SkinLayer {
   return createBaseLayerMeta(BASE_LAYER_ID, name, isModified);
 }
@@ -121,6 +125,7 @@ export interface LayerActionResult {
 }
 
 interface SkinStoreState {
+  projectId: string;
   skinName: string;
   model: SkinModelType;
   format: SkinFormat;
@@ -139,6 +144,7 @@ interface SkinStoreState {
   lastHistoryLabel: string | null;
   hasUnsavedChanges: boolean;
 
+  setProjectId: (id: string) => void;
   setSkinName: (name: string) => void;
   setModel: (model: SkinModelType) => void;
   setFormat: (format: SkinFormat) => void;
@@ -190,6 +196,13 @@ interface SkinStoreState {
   ) => void;
 
   bumpTexture: () => void;
+  previewLayerBuffer: (layerId: string, buffer: Uint8ClampedArray) => void;
+  commitLayerBufferDiff: (
+    label: string,
+    layerId: string,
+    originalBuffer: Uint8ClampedArray,
+    nextBuffer: Uint8ClampedArray,
+  ) => boolean;
   commitHistory: (label: string, layerId: string, changes: PixelChange[]) => void;
   undo: () => string | null;
   redo: () => string | null;
@@ -207,6 +220,7 @@ interface SkinStoreState {
 }
 
 export const useSkinStore = create<SkinStoreState>((set, get) => ({
+  projectId: createProjectId(),
   skinName: 'Untitled Skin',
   model: 'classic',
   format: '64x64',
@@ -220,6 +234,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
   lastHistoryLabel: null,
   hasUnsavedChanges: false,
 
+  setProjectId: (projectId) => set({ projectId }),
   setSkinName: (skinName) => set({ skinName, hasUnsavedChanges: true }),
 
   setModel: (model) =>
@@ -1072,6 +1087,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     compositeCache.reset();
 
     set((s) => ({
+      projectId: createProjectId(),
       skinName: name.trim() || 'Imported Skin',
       format,
       model,
@@ -1091,6 +1107,49 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     set((s) => ({
       textureVersion: s.textureVersion + 1,
     })),
+
+  previewLayerBuffer: (layerId, buffer) => {
+    if (!layerBuffers.has(layerId)) return;
+    layerBuffers.set(layerId, buffer);
+    set((s) => ({
+      textureVersion: s.textureVersion + 1,
+    }));
+  },
+
+  commitLayerBufferDiff: (label, layerId, originalBuffer, nextBuffer) => {
+    const state = get();
+    const target = state.layers.find((l) => l.id === layerId);
+    if (!target) return false;
+    const changes = computeLayerPixelDiff(originalBuffer, nextBuffer);
+    if (changes.length === 0) {
+      layerBuffers.set(layerId, cloneBuffer(originalBuffer));
+      set((s) => ({ textureVersion: s.textureVersion + 1 }));
+      return false;
+    }
+    layerBuffers.set(layerId, cloneBuffer(nextBuffer));
+    const isBase = Boolean(target.isBase);
+    const prevModified = Boolean(target.isModified);
+    historyManager.pushEntry({
+      kind: 'pixels',
+      label,
+      layerId,
+      changes,
+      ...(isBase ? { prevIsModified: prevModified, nextIsModified: true } : {}),
+    });
+    const counts = historyManager.getCounts();
+    set((s) => ({
+      layers:
+        isBase && !prevModified
+          ? s.layers.map((l) => (l.id === layerId ? { ...l, isModified: true } : l))
+          : s.layers,
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+    return true;
+  },
 
   commitHistory: (label, layerId, changes) => {
     const target = get().layers.find((l) => l.id === layerId);
@@ -1380,6 +1439,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     compositeCache.reset();
 
     set((s) => ({
+      projectId: createProjectId(),
       skinName: name.trim() || 'Untitled Skin',
       model,
       format,
@@ -1419,6 +1479,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     compositeCache.reset();
 
     set((s) => ({
+      projectId: createProjectId(),
       skinName: loaded.skinName,
       model: loaded.model,
       format: loaded.skinFormat,

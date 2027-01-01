@@ -8,6 +8,7 @@ import {
   Frame,
   Grid2x2,
   Grid3x3,
+  Grip,
   Hand,
   Highlighter,
   LassoSelect,
@@ -16,13 +17,17 @@ import {
   MousePointerSquareDashed,
   Move,
   PaintBucket,
+  Palette,
   Pencil,
   Pipette,
   Replace,
+  Scan,
+  Shapes,
   SlidersHorizontal,
   Sparkles,
   Square,
   Stamp,
+  Sun,
   SunMoon,
   Tag,
   ZoomIn,
@@ -71,8 +76,32 @@ import type { BodyPartId, PixelChange, SelectionRect, ToolId } from '../types/sk
 import { cn } from '../lib/utils';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { CustomSelect } from './ui/select';
+import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { PaneColorPickerButton } from './PaneColorPickerButton';
 import { BrushSettingsPanel } from './BrushSettingsPanel';
+import { SelectionBar } from './SelectionBar';
+import { SelectionTransformGizmo } from './SelectionTransformGizmo';
+import {
+  computeResizedTransform,
+  computeRotatedTransformAngle,
+  extractSelectionBoundarySegments,
+  getTransformCursorForTarget,
+  hitTestTransformHandle,
+  type SelectionTransformState,
+  type TransformHitTarget,
+} from '../engine/selectionTransform';
+import {
+  applySelectionTransformState,
+  cancelSelectionTransform,
+  commitSelectionTransform,
+  enterSelectionTransform,
+} from '../engine/selectionWorkflow';
+import {
+  hoverSyncBus,
+  normalizeOpaqueHex,
+  resolve2dPixelTo3dTargets,
+} from '../engine/hoverSync';
 
 const CONTINUOUS_STROKE_TOOLS = new Set<ToolId>([
   'pencil',
@@ -88,6 +117,11 @@ const CONTINUOUS_STROKE_TOOLS = new Set<ToolId>([
   'selectFill',
   'replaceColor',
   'noise',
+  'outline',
+  'cluster',
+  'edgeHighlight',
+  'scatter',
+  'paletteRemap',
 ]);
 
 const BODY_PART_OPTIONS: Array<{ id: BodyPartId | 'all'; label: string }> = [
@@ -108,6 +142,10 @@ function getTool2DIcon(key: string): React.ReactNode {
       return <Brush className="h-3.5 w-3.5" />;
     case 'pixelPerfect':
       return <Sparkles className="h-3.5 w-3.5" />;
+    case 'cluster':
+      return <Shapes className="h-3.5 w-3.5" />;
+    case 'outline':
+      return <Scan className="h-3.5 w-3.5" />;
     case 'eraser':
       return <Eraser className="h-3.5 w-3.5" />;
     case 'line':
@@ -118,10 +156,14 @@ function getTool2DIcon(key: string): React.ReactNode {
       return <Blend className="h-3.5 w-3.5" />;
     case 'shading':
       return <SunMoon className="h-3.5 w-3.5" />;
+    case 'edgeHighlight':
+      return <Sun className="h-3.5 w-3.5" />;
     case 'gradient':
       return <Highlighter className="h-3.5 w-3.5" />;
     case 'replaceColor':
       return <Replace className="h-3.5 w-3.5" />;
+    case 'paletteRemap':
+      return <Palette className="h-3.5 w-3.5" />;
     case 'eyedropper':
       return <Pipette className="h-3.5 w-3.5" />;
     case 'bucket':
@@ -132,6 +174,8 @@ function getTool2DIcon(key: string): React.ReactNode {
       return <CopyPlus className="h-3.5 w-3.5" />;
     case 'noise':
       return <SlidersHorizontal className="h-3.5 w-3.5" />;
+    case 'scatter':
+      return <Grip className="h-3.5 w-3.5" />;
     case 'smudge':
       return <Fingerprint className="h-3.5 w-3.5" />;
     case 'clone':
@@ -160,7 +204,8 @@ export const TextureEditor: React.FC = () => {
   const [dpr, setDpr] = useState(() =>
     typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
   );
-  const [hoverPx, setHoverPx] = useState<{ x: number; y: number } | null>(null);
+  const localHoverPxRef = useRef<{ x: number; y: number } | null>(null);
+  const coordReadoutRef = useRef<HTMLDivElement>(null);
   const [shapePreview, setShapePreview] = useState<{
     x0: number;
     y0: number;
@@ -168,8 +213,12 @@ export const TextureEditor: React.FC = () => {
     y1: number;
   } | null>(null);
   const [lassoPreview, setLassoPreview] = useState<Array<{ x: number; y: number }> | null>(null);
+  const [hoveredTransformTarget, setHoveredTransformTarget] = useState<TransformHitTarget>(null);
+  const [activeTransformTarget, setActiveTransformTarget] = useState<TransformHitTarget>(null);
 
-  const draggingModeRef = useRef<null | 'paint' | 'pan' | 'shape' | 'gradient' | 'select' | 'move'>(null);
+  const draggingModeRef = useRef<
+    null | 'paint' | 'pan' | 'shape' | 'gradient' | 'select' | 'move' | 'transform'
+  >(null);
   const panStartRef = useRef({ mx: 0, my: 0, px: 0, py: 0 });
   const shapeStartRef = useRef({ x: 0, y: 0 });
   const lastPxRef = useRef<{ x: number; y: number } | null>(null);
@@ -178,6 +227,12 @@ export const TextureEditor: React.FC = () => {
   const freehandPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const moveSnapshotRef = useRef<Uint8ClampedArray | null>(null);
   const moveStartSelectionRef = useRef<SelectionRect | null>(null);
+  const transformDragRef = useRef<{
+    target: Exclude<TransformHitTarget, null>;
+    startPointerTexel: { x: number; y: number };
+    startTransform: SelectionTransformState;
+  } | null>(null);
+  const marchOffsetRef = useRef(0);
   const spaceHeldRef = useRef(false);
 
   const model = useSkinStore((s) => s.model);
@@ -198,6 +253,7 @@ export const TextureEditor: React.FC = () => {
   const selectionShape2d = useToolStore((s) => s.settingsByTool.select.selectionShape);
   const mirror = useToolStore((s) => s.mirror);
   const selection = useToolStore((s) => s.selection);
+  const transformSession = useToolStore((s) => s.transformSession);
   const cloneSource = useToolStore((s) => s.cloneSource);
   const clonePickingPane = useToolStore((s) => s.clonePickingPane);
   const setTool2d = useToolStore((s) => s.setTool2d);
@@ -272,7 +328,464 @@ export const TextureEditor: React.FC = () => {
     setPan({ x: 0, y: 0 });
   }, [fit2dSeq, texHeight, setZoom2d]);
 
-  const drawEditor = useCallback(() => {
+  const syncCoordReadout = useCallback(
+    (
+      info: {
+        x: number;
+        y: number;
+        source: '2d' | '3d';
+        part?: BodyPartId | null;
+      } | null,
+    ) => {
+      const el = coordReadoutRef.current;
+      if (!el) return;
+      if (!info) {
+        el.style.display = 'none';
+        el.textContent = '';
+        delete el.dataset.hoverX;
+        delete el.dataset.hoverY;
+        delete el.dataset.hoverSource;
+        delete el.dataset.hoverPart;
+        return;
+      }
+      el.style.display = 'block';
+      el.textContent = `(${info.x}, ${info.y})`;
+      el.dataset.hoverX = String(info.x);
+      el.dataset.hoverY = String(info.y);
+      el.dataset.hoverSource = info.source;
+      if (info.part) {
+        el.dataset.hoverPart = info.part;
+      } else {
+        delete el.dataset.hoverPart;
+      }
+    },
+    [],
+  );
+
+  const drawOverlayCanvas = useCallback(() => {
+    const overlay = overlayCanvasRef.current;
+    if (!overlay) return;
+
+    const w = SKIN_WIDTH;
+    const h = getSkinHeight(format);
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const backingW = Math.max(1, Math.round(canvasW * safeDpr));
+    const backingH = Math.max(1, Math.round(canvasH * safeDpr));
+    if (overlay.width !== backingW || overlay.height !== backingH) {
+      overlay.width = backingW;
+      overlay.height = backingH;
+    }
+    const octx = overlay.getContext('2d');
+    if (!octx) return;
+
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.globalAlpha = 1;
+    octx.clearRect(0, 0, backingW, backingH);
+    octx.imageSmoothingEnabled = true;
+
+    const cssPx = Math.max(1, Math.round(safeDpr));
+    const scale = zoom * safeDpr;
+    const activeRects = getSkinUVRects(model, format, activeUvRegion);
+
+    // 1px screen-space pixel grid (only when zoomed in enough to read individual texels)
+    if (showPixelGrid && zoom >= 4) {
+      octx.save();
+      octx.fillStyle = 'rgba(255, 255, 255, 0.065)';
+      for (let x = 0; x <= w; x++) {
+        const gx = Math.max(0, Math.min(backingW - 1, Math.round(x * scale)));
+        octx.fillRect(gx, 0, 1, backingH);
+      }
+      for (let y = 0; y <= h; y++) {
+        const gy = Math.max(0, Math.min(backingH - 1, Math.round(y * scale)));
+        octx.fillRect(0, gy, backingW, 1);
+      }
+      octx.restore();
+    }
+
+    // Exact 1 CSS pixel deduplicated UV region boundary lines (never disappear or double-thicken)
+    if (showRegionOutlines) {
+      const segments = buildDeduplicatedUVBoundarySegments(
+        activeRects,
+        PART_ACCENT_COLORS,
+        activeBodyPart,
+      );
+      octx.save();
+      for (const seg of segments) {
+        const bar = projectUVSegmentToScreenBar(seg, zoom, safeDpr, canvasW, canvasH);
+        octx.fillStyle = bar.color;
+        octx.fillRect(bar.x, bar.y, bar.w, bar.h);
+      }
+      octx.restore();
+    }
+
+    // Readable crisp UV region labels
+    if (showRegionLabels && zoom >= 5) {
+      octx.save();
+      octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+      octx.font = `600 ${Math.max(8, Math.min(11, zoom + 1))}px sans-serif`;
+      octx.textBaseline = 'top';
+      for (const r of activeRects) {
+        const short = r.face[0].toUpperCase();
+        octx.fillStyle = 'rgba(12, 14, 18, 0.8)';
+        octx.fillRect(r.x * zoom + 2, r.y * zoom + 2, 12, 12);
+        octx.fillStyle = '#e8ecf2';
+        octx.fillText(short, r.x * zoom + 4, r.y * zoom + 3);
+      }
+      octx.restore();
+    }
+
+    // Live gradient guide line
+    if (shapePreview && activeTool2d === 'gradient') {
+      octx.save();
+      octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+      const gx0 = (shapePreview.x0 + 0.5) * zoom;
+      const gy0 = (shapePreview.y0 + 0.5) * zoom;
+      const gx1 = (shapePreview.x1 + 0.5) * zoom;
+      const gy1 = (shapePreview.y1 + 0.5) * zoom;
+      octx.strokeStyle = '#f8fafc';
+      octx.lineWidth = 1.5;
+      octx.beginPath();
+      octx.moveTo(gx0, gy0);
+      octx.lineTo(gx1, gy1);
+      octx.stroke();
+
+      if (toolSettings2d.gradientType === 'radial') {
+        const rad = Math.hypot(gx1 - gx0, gy1 - gy0);
+        octx.setLineDash([4, 3]);
+        octx.strokeStyle = '#a3e635';
+        octx.beginPath();
+        octx.arc(gx0, gy0, rad, 0, Math.PI * 2);
+        octx.stroke();
+        octx.setLineDash([]);
+      }
+
+      octx.fillStyle = primaryColor;
+      octx.beginPath();
+      octx.arc(gx0, gy0, 4, 0, Math.PI * 2);
+      octx.fill();
+      octx.stroke();
+
+      octx.fillStyle =
+        toolSettings2d.gradientColorMode === 'fgToTransparent' ? 'transparent' : secondaryColor;
+      octx.beginPath();
+      octx.arc(gx1, gy1, 4, 0, Math.PI * 2);
+      octx.fill();
+      octx.stroke();
+      octx.restore();
+    }
+
+    // Live freehand lasso trace
+    if (lassoPreview && lassoPreview.length > 1) {
+      octx.save();
+      octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+      octx.strokeStyle = '#a3e635';
+      octx.lineWidth = 1.5;
+      octx.setLineDash([4, 3]);
+      octx.beginPath();
+      octx.moveTo((lassoPreview[0].x + 0.5) * zoom, (lassoPreview[0].y + 0.5) * zoom);
+      for (let i = 1; i < lassoPreview.length; i++) {
+        octx.lineTo((lassoPreview[i].x + 0.5) * zoom, (lassoPreview[i].y + 0.5) * zoom);
+      }
+      octx.closePath();
+      octx.stroke();
+      octx.restore();
+    }
+
+    // Photoshop-style animated marching-ants selection boundary (zero interior color wash)
+    if (selection) {
+      const boundarySegs = extractSelectionBoundarySegments(selection, format);
+      if (boundarySegs.length > 0) {
+        octx.save();
+        octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+        octx.lineWidth = 1.5;
+        octx.lineCap = 'butt';
+
+        const traceBoundary = () => {
+          octx.beginPath();
+          for (const seg of boundarySegs) {
+            if (seg.orientation === 'h') {
+              const py = Math.max(
+                0.75,
+                Math.min(
+                  canvasH - 0.75,
+                  seg.coord === h ? canvasH - 0.75 : seg.coord * zoom + (seg.coord === 0 ? 0.75 : 0),
+                ),
+              );
+              const x0 = Math.max(0, Math.min(canvasW, seg.start * zoom));
+              const x1 = Math.max(0, Math.min(canvasW, seg.end * zoom));
+              octx.moveTo(x0, py);
+              octx.lineTo(x1, py);
+            } else {
+              const px = Math.max(
+                0.75,
+                Math.min(
+                  canvasW - 0.75,
+                  seg.coord === w ? canvasW - 0.75 : seg.coord * zoom + (seg.coord === 0 ? 0.75 : 0),
+                ),
+              );
+              const y0 = Math.max(0, Math.min(canvasH, seg.start * zoom));
+              const y1 = Math.max(0, Math.min(canvasH, seg.end * zoom));
+              octx.moveTo(px, y0);
+              octx.lineTo(px, y1);
+            }
+          }
+        };
+
+        // Pass 1: Dark solid contrast backing (visible on bright skins & transparent checkerboard)
+        octx.strokeStyle = '#0b0e14';
+        octx.setLineDash([]);
+        octx.lineDashOffset = 0;
+        traceBoundary();
+        octx.stroke();
+
+        // Pass 2: Bright animated marching ants
+        octx.strokeStyle = '#ffffff';
+        octx.setLineDash([4, 4]);
+        octx.lineDashOffset = -marchOffsetRef.current;
+        traceBoundary();
+        octx.stroke();
+
+        octx.restore();
+      }
+    }
+
+    // Clone source crosshair indicator
+    if (cloneSource && (activeTool2d === 'clone' || clonePickingPane === '2d')) {
+      const cx = (cloneSource.x + 0.5) * zoom;
+      const cy = (cloneSource.y + 0.5) * zoom;
+      const r = Math.max(4, zoom * 0.55);
+      octx.save();
+      octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
+      octx.strokeStyle = '#38bdf8';
+      octx.lineWidth = 1.5;
+      octx.beginPath();
+      octx.arc(cx, cy, r, 0, Math.PI * 2);
+      octx.moveTo(cx - r - 3, cy);
+      octx.lineTo(cx + r + 3, cy);
+      octx.moveTo(cx, cy - r - 3);
+      octx.lineTo(cx, cy + r + 3);
+      octx.stroke();
+      octx.restore();
+    }
+
+    // Synchronized Hover & Fully Opaque Brush Cursor Preview
+    // Either local 2D hover OR synchronized 3D->2D hover
+    const syncState = hoverSyncBus.getSnapshot();
+    const isSyncedFrom3d = syncState?.source === '3d';
+    const activeHoverPt = isSyncedFrom3d
+      ? { x: syncState.x, y: syncState.y }
+      : !draggingModeRef.current && mode2d !== 'pan'
+        ? localHoverPxRef.current
+        : null;
+
+    if (activeHoverPt) {
+      const toolState = useToolStore.getState();
+      const previewTool = isSyncedFrom3d ? syncState.tool : activeTool2d;
+      const baseSettings = toolState.settingsByTool[previewTool] ?? toolSettings2d;
+      const effectiveSettings = isSyncedFrom3d
+        ? { ...baseSettings, brushSize: syncState.brushSize }
+        : toolSettings2d;
+      const previewLayer =
+        isSyncedFrom3d && syncState.target ? syncState.target.layer : activeUvRegion;
+
+      const previewPixels = getBrushPreviewPixels(
+        previewTool,
+        activeHoverPt.x,
+        activeHoverPt.y,
+        effectiveSettings,
+        {
+          format,
+          model,
+          layer: previewLayer,
+          mirror,
+          selection,
+          bodyPartRestriction: activeBodyPart,
+        },
+        isSyncedFrom3d ? (syncState.faceRect ?? undefined) : undefined,
+        isSyncedFrom3d ? syncState.target?.face : undefined,
+      );
+
+      const primaryOpaque = normalizeOpaqueHex(
+        isSyncedFrom3d ? syncState.colorHex : primaryColor,
+      );
+      const secondaryOpaque = normalizeOpaqueHex(
+        isSyncedFrom3d ? syncState.secondaryColorHex : secondaryColor,
+      );
+
+      const isEyedropper =
+        previewTool === 'eyedropper' || (isSyncedFrom3d && syncState.toolMode === 'eyedropper');
+      const isClone =
+        previewTool === 'clone' || (!isSyncedFrom3d && clonePickingPane === '2d');
+
+      const footprintFillHex =
+        previewTool === 'eraser'
+          ? '#ef4444'
+          : isClone
+            ? '#38bdf8'
+            : previewTool === 'shading' || previewTool === 'edgeHighlight'
+              ? '#fbbf24'
+              : previewTool === 'blend' || previewTool === 'smudge'
+                ? '#60a5fa'
+                : previewTool === 'outline' && !effectiveSettings.outlineUseFg
+                  ? normalizeOpaqueHex(effectiveSettings.outlineColor)
+                  : previewTool === 'select' || previewTool === 'move' || previewTool === 'paletteRemap'
+                    ? '#a3e635'
+                    : primaryOpaque;
+
+      const pixelSet = new Set<string>();
+      for (const p of previewPixels) {
+        pixelSet.add(`${p.x},${p.y}`);
+      }
+
+      if (!transformSession) {
+        octx.save();
+        octx.globalAlpha = 1;
+
+        // 1. Solid 100% opaque color fill aligned cleanly to the pixel grid
+      if (!isEyedropper) {
+        for (const p of previewPixels) {
+          const x0 = Math.round(p.x * scale);
+          const y0 = Math.round(p.y * scale);
+          const x1 = Math.round((p.x + 1) * scale);
+          const y1 = Math.round((p.y + 1) * scale);
+          const pw = Math.max(1, x1 - x0);
+          const ph = Math.max(1, y1 - y0);
+
+          octx.fillStyle =
+            previewTool === 'dither' && p.weight < 0.7
+              ? secondaryOpaque
+              : footprintFillHex;
+          octx.fillRect(x0, y0, pw, ph);
+        }
+      }
+
+      // 2. High-contrast dual-ink perimeter contour (opaque) so preview stands out on light, dark, and identical colors
+      const outerStroke = cssPx;
+      for (const p of previewPixels) {
+        const x0 = Math.round(p.x * scale);
+        const y0 = Math.round(p.y * scale);
+        const x1 = Math.round((p.x + 1) * scale);
+        const y1 = Math.round((p.y + 1) * scale);
+        const pw = Math.max(1, x1 - x0);
+        const ph = Math.max(1, y1 - y0);
+        const innerStroke = pw >= 4 && ph >= 4 ? Math.max(1, cssPx) : 0;
+
+        const hasLeft = pixelSet.has(`${p.x - 1},${p.y}`);
+        const hasRight = pixelSet.has(`${p.x + 1},${p.y}`);
+        const hasTop = pixelSet.has(`${p.x},${p.y - 1}`);
+        const hasBottom = pixelSet.has(`${p.x},${p.y + 1}`);
+
+        octx.fillStyle = '#0b0e14';
+        if (!hasTop) octx.fillRect(x0, y0, pw, outerStroke);
+        if (!hasBottom) octx.fillRect(x0, y0 + ph - outerStroke, pw, outerStroke);
+        if (!hasLeft) octx.fillRect(x0, y0, outerStroke, ph);
+        if (!hasRight) octx.fillRect(x0 + pw - outerStroke, y0, outerStroke, ph);
+
+        if (innerStroke > 0) {
+          octx.fillStyle = '#f8fafc';
+          if (!hasTop) {
+            octx.fillRect(
+              x0 + (hasLeft ? 0 : outerStroke),
+              y0 + outerStroke,
+              Math.max(1, pw - (hasLeft ? 0 : outerStroke) - (hasRight ? 0 : outerStroke)),
+              innerStroke,
+            );
+          }
+          if (!hasBottom) {
+            octx.fillRect(
+              x0 + (hasLeft ? 0 : outerStroke),
+              y0 + ph - outerStroke - innerStroke,
+              Math.max(1, pw - (hasLeft ? 0 : outerStroke) - (hasRight ? 0 : outerStroke)),
+              innerStroke,
+            );
+          }
+          if (!hasLeft) {
+            octx.fillRect(
+              x0 + outerStroke,
+              y0 + (hasTop ? 0 : outerStroke),
+              innerStroke,
+              Math.max(1, ph - (hasTop ? 0 : outerStroke) - (hasBottom ? 0 : outerStroke)),
+            );
+          }
+          if (!hasRight) {
+            octx.fillRect(
+              x0 + pw - outerStroke - innerStroke,
+              y0 + (hasTop ? 0 : outerStroke),
+              innerStroke,
+              Math.max(1, ph - (hasTop ? 0 : outerStroke) - (hasBottom ? 0 : outerStroke)),
+            );
+          }
+        }
+      }
+
+      // 3. When 3D->2D sync highlights a multi-pixel brush footprint, subtly mark exact raycast target pixel corner ticks
+      if (isSyncedFrom3d && previewPixels.length > 1) {
+        const cx0 = Math.round(activeHoverPt.x * scale);
+        const cy0 = Math.round(activeHoverPt.y * scale);
+        const cx1 = Math.round((activeHoverPt.x + 1) * scale);
+        const cy1 = Math.round((activeHoverPt.y + 1) * scale);
+        const cpw = Math.max(1, cx1 - cx0);
+        const cph = Math.max(1, cy1 - cy0);
+        octx.fillStyle = '#f8fafc';
+        octx.fillRect(cx0, cy0, cpw, 1);
+        octx.fillRect(cx0, cy0 + cph - 1, cpw, 1);
+        octx.fillRect(cx0, cy0, 1, cph);
+        octx.fillRect(cx0 + cpw - 1, cy0, 1, cph);
+      }
+
+        octx.restore();
+      }
+
+      const resolvedPart =
+        isSyncedFrom3d
+          ? syncState.target?.part ?? null
+          : findUVRectAt(activeHoverPt.x, activeHoverPt.y, model, format, activeUvRegion)?.part ??
+            findUVRectAt(
+              activeHoverPt.x,
+              activeHoverPt.y,
+              model,
+              format,
+              activeUvRegion === 'base' ? 'outer' : 'base',
+            )?.part ??
+            null;
+
+      syncCoordReadout({
+        x: activeHoverPt.x,
+        y: activeHoverPt.y,
+        source: isSyncedFrom3d ? '3d' : '2d',
+        part: resolvedPart,
+      });
+    } else {
+      syncCoordReadout(null);
+    }
+  }, [
+    format,
+    model,
+    activeUvRegion,
+    zoom,
+    dpr,
+    canvasW,
+    canvasH,
+    mode2d,
+    showPixelGrid,
+    showRegionOutlines,
+    showRegionLabels,
+    activeBodyPart,
+    selection,
+    transformSession,
+    shapePreview,
+    lassoPreview,
+    activeTool2d,
+    primaryColor,
+    secondaryColor,
+    toolSettings2d,
+    mirror,
+    cloneSource,
+    clonePickingPane,
+    syncCoordReadout,
+  ]);
+
+  const drawBaseCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -415,249 +928,6 @@ export const TextureEditor: React.FC = () => {
       }
       ctx.restore();
     }
-
-    // Crisp HiDPI screen-space overlay canvas (exact 1 CSS px UV boundaries, grid, marquee, labels, cursor)
-    const overlay = overlayCanvasRef.current;
-    if (overlay) {
-      const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-      const backingW = Math.max(1, Math.round(canvasW * safeDpr));
-      const backingH = Math.max(1, Math.round(canvasH * safeDpr));
-      if (overlay.width !== backingW || overlay.height !== backingH) {
-        overlay.width = backingW;
-        overlay.height = backingH;
-      }
-      const octx = overlay.getContext('2d');
-      if (octx) {
-        octx.setTransform(1, 0, 0, 1, 0, 0);
-        octx.clearRect(0, 0, backingW, backingH);
-        octx.imageSmoothingEnabled = true;
-
-        const cssPx = Math.max(1, Math.round(safeDpr));
-        const scale = zoom * safeDpr;
-
-        // 1px screen-space pixel grid (only when zoomed in enough to read individual texels)
-        if (showPixelGrid && zoom >= 4) {
-          octx.save();
-          octx.fillStyle = 'rgba(255, 255, 255, 0.065)';
-          for (let x = 0; x <= w; x++) {
-            const gx = Math.max(0, Math.min(backingW - 1, Math.round(x * scale)));
-            octx.fillRect(gx, 0, 1, backingH);
-          }
-          for (let y = 0; y <= h; y++) {
-            const gy = Math.max(0, Math.min(backingH - 1, Math.round(y * scale)));
-            octx.fillRect(0, gy, backingW, 1);
-          }
-          octx.restore();
-        }
-
-        // Exact 1 CSS pixel deduplicated UV region boundary lines (never disappear or double-thicken)
-        if (showRegionOutlines) {
-          const segments = buildDeduplicatedUVBoundarySegments(
-            activeRects,
-            PART_ACCENT_COLORS,
-            activeBodyPart,
-          );
-          octx.save();
-          for (const seg of segments) {
-            const bar = projectUVSegmentToScreenBar(seg, zoom, safeDpr, canvasW, canvasH);
-            octx.fillStyle = bar.color;
-            octx.fillRect(bar.x, bar.y, bar.w, bar.h);
-          }
-          octx.restore();
-        }
-
-        // Readable crisp UV region labels
-        if (showRegionLabels && zoom >= 5) {
-          octx.save();
-          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
-          octx.font = `600 ${Math.max(8, Math.min(11, zoom + 1))}px sans-serif`;
-          octx.textBaseline = 'top';
-          for (const r of activeRects) {
-            const short = r.face[0].toUpperCase();
-            octx.fillStyle = 'rgba(12, 14, 18, 0.8)';
-            octx.fillRect(r.x * zoom + 2, r.y * zoom + 2, 12, 12);
-            octx.fillStyle = '#e8ecf2';
-            octx.fillText(short, r.x * zoom + 4, r.y * zoom + 3);
-          }
-          octx.restore();
-        }
-
-        // Live gradient guide line
-        if (shapePreview && activeTool2d === 'gradient') {
-          octx.save();
-          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
-          const gx0 = (shapePreview.x0 + 0.5) * zoom;
-          const gy0 = (shapePreview.y0 + 0.5) * zoom;
-          const gx1 = (shapePreview.x1 + 0.5) * zoom;
-          const gy1 = (shapePreview.y1 + 0.5) * zoom;
-          octx.strokeStyle = '#f8fafc';
-          octx.lineWidth = 1.5;
-          octx.beginPath();
-          octx.moveTo(gx0, gy0);
-          octx.lineTo(gx1, gy1);
-          octx.stroke();
-
-          if (toolSettings2d.gradientType === 'radial') {
-            const rad = Math.hypot(gx1 - gx0, gy1 - gy0);
-            octx.setLineDash([4, 3]);
-            octx.strokeStyle = '#a3e635';
-            octx.beginPath();
-            octx.arc(gx0, gy0, rad, 0, Math.PI * 2);
-            octx.stroke();
-            octx.setLineDash([]);
-          }
-
-          octx.fillStyle = primaryColor;
-          octx.beginPath();
-          octx.arc(gx0, gy0, 4, 0, Math.PI * 2);
-          octx.fill();
-          octx.stroke();
-
-          octx.fillStyle =
-            toolSettings2d.gradientColorMode === 'fgToTransparent' ? 'transparent' : secondaryColor;
-          octx.beginPath();
-          octx.arc(gx1, gy1, 4, 0, Math.PI * 2);
-          octx.fill();
-          octx.stroke();
-          octx.restore();
-        }
-
-        // Live freehand lasso trace
-        if (lassoPreview && lassoPreview.length > 1) {
-          octx.save();
-          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
-          octx.strokeStyle = '#a3e635';
-          octx.lineWidth = 1.5;
-          octx.setLineDash([4, 3]);
-          octx.beginPath();
-          octx.moveTo((lassoPreview[0].x + 0.5) * zoom, (lassoPreview[0].y + 0.5) * zoom);
-          for (let i = 1; i < lassoPreview.length; i++) {
-            octx.lineTo((lassoPreview[i].x + 0.5) * zoom, (lassoPreview[i].y + 0.5) * zoom);
-          }
-          octx.closePath();
-          octx.stroke();
-          octx.restore();
-        }
-
-        // Selection marquee (arbitrary pixel mask OR crisp rectangle)
-        if (selection) {
-          octx.save();
-          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
-          octx.strokeStyle = '#a3e635';
-          octx.lineWidth = 1.5;
-          octx.setLineDash([4, 3]);
-          if (selection.mask) {
-            const mask = selection.mask;
-            octx.fillStyle = 'rgba(163, 230, 53, 0.1)';
-            octx.beginPath();
-            for (let y = selection.y; y < selection.y + selection.h; y++) {
-              for (let x = selection.x; x < selection.x + selection.w; x++) {
-                if (mask[y * SKIN_WIDTH + x] !== 1) continue;
-                octx.fillRect(x * zoom, y * zoom, zoom, zoom);
-                const left = x > 0 && mask[y * SKIN_WIDTH + (x - 1)] === 1;
-                const right = x + 1 < SKIN_WIDTH && mask[y * SKIN_WIDTH + (x + 1)] === 1;
-                const top = y > 0 && mask[(y - 1) * SKIN_WIDTH + x] === 1;
-                const bottom = y + 1 < h && mask[(y + 1) * SKIN_WIDTH + x] === 1;
-                if (!left) {
-                  octx.moveTo(x * zoom + 0.5, y * zoom);
-                  octx.lineTo(x * zoom + 0.5, (y + 1) * zoom);
-                }
-                if (!right) {
-                  octx.moveTo((x + 1) * zoom - 0.5, y * zoom);
-                  octx.lineTo((x + 1) * zoom - 0.5, (y + 1) * zoom);
-                }
-                if (!top) {
-                  octx.moveTo(x * zoom, y * zoom + 0.5);
-                  octx.lineTo((x + 1) * zoom, y * zoom + 0.5);
-                }
-                if (!bottom) {
-                  octx.moveTo(x * zoom, (y + 1) * zoom - 0.5);
-                  octx.lineTo((x + 1) * zoom, (y + 1) * zoom - 0.5);
-                }
-              }
-            }
-            octx.stroke();
-          } else {
-            octx.strokeRect(
-              selection.x * zoom + 0.5,
-              selection.y * zoom + 0.5,
-              Math.max(1, selection.w * zoom - 1),
-              Math.max(1, selection.h * zoom - 1),
-            );
-          }
-          octx.restore();
-        }
-
-        // Clone source crosshair indicator
-        if (cloneSource && (activeTool2d === 'clone' || clonePickingPane === '2d')) {
-          const cx = (cloneSource.x + 0.5) * zoom;
-          const cy = (cloneSource.y + 0.5) * zoom;
-          const r = Math.max(4, zoom * 0.55);
-          octx.save();
-          octx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
-          octx.strokeStyle = '#38bdf8';
-          octx.lineWidth = 1.5;
-          octx.beginPath();
-          octx.arc(cx, cy, r, 0, Math.PI * 2);
-          octx.moveTo(cx - r - 3, cy);
-          octx.lineTo(cx + r + 3, cy);
-          octx.moveTo(cx, cy - r - 3);
-          octx.lineTo(cx, cy + r + 3);
-          octx.stroke();
-          octx.restore();
-        }
-
-        // Hover affected-area & pattern preview (hidden while Pan mode active)
-        if (hoverPx && !draggingModeRef.current && mode2d !== 'pan') {
-          const previewPixels = getBrushPreviewPixels(
-            activeTool2d,
-            hoverPx.x,
-            hoverPx.y,
-            toolSettings2d,
-            {
-              format,
-              model,
-              layer: activeUvRegion,
-              mirror,
-              selection,
-              bodyPartRestriction: activeBodyPart,
-            },
-          );
-
-          const accent =
-            activeTool2d === 'clone' || clonePickingPane === '2d'
-              ? '#38bdf8'
-              : activeTool2d === 'eraser'
-                ? '#f87171'
-                : activeTool2d === 'shading'
-                  ? '#fbbf24'
-                  : activeTool2d === 'blend' || activeTool2d === 'smudge'
-                    ? '#60a5fa'
-                    : '#a3e635';
-
-          octx.save();
-          for (const p of previewPixels) {
-            const x0 = Math.round(p.x * scale);
-            const y0 = Math.round(p.y * scale);
-            const x1 = Math.round((p.x + 1) * scale);
-            const y1 = Math.round((p.y + 1) * scale);
-            const pw = Math.max(1, x1 - x0);
-            const ph = Math.max(1, y1 - y0);
-            if (activeTool2d === 'texture' || activeTool2d === 'dither' || activeTool2d === 'blend') {
-              octx.fillStyle = p.weight > 0.7 ? `${accent}44` : `${accent}20`;
-              octx.fillRect(x0, y0, pw, ph);
-            }
-            const strokeW = p.x === hoverPx.x && p.y === hoverPx.y ? cssPx : 1;
-            octx.fillStyle = p.x === hoverPx.x && p.y === hoverPx.y ? accent : `${accent}aa`;
-            octx.fillRect(x0, y0, pw, strokeW);
-            octx.fillRect(x0, y0 + ph - strokeW, pw, strokeW);
-            octx.fillRect(x0, y0, strokeW, ph);
-            octx.fillRect(x0 + pw - strokeW, y0, strokeW, ph);
-          }
-          octx.restore();
-        }
-      }
-    }
   }, [
     format,
     model,
@@ -666,37 +936,192 @@ export const TextureEditor: React.FC = () => {
     isolatedLayerId,
     layers,
     zoom,
-    dpr,
-    canvasW,
-    canvasH,
-    mode2d,
-    showPixelGrid,
-    showRegionOutlines,
-    showRegionLabels,
     activeBodyPart,
     selection,
-    hoverPx,
     shapePreview,
-    lassoPreview,
     activeTool2d,
     primaryColor,
     secondaryColor,
     toolSettings2d,
     mirror,
-    cloneSource,
-    clonePickingPane,
   ]);
 
+  const drawEditor = useCallback(() => {
+    drawBaseCanvas();
+    drawOverlayCanvas();
+  }, [drawBaseCanvas, drawOverlayCanvas]);
+
   useEffect(() => {
-    drawEditor();
-  }, [drawEditor, textureVersion]);
+    drawBaseCanvas();
+  }, [drawBaseCanvas, textureVersion]);
+
+  useEffect(() => {
+    drawOverlayCanvas();
+  }, [drawOverlayCanvas]);
+
+  // Animate Photoshop-style marching ants via lightweight imperative canvas redraws
+  useEffect(() => {
+    if (!selection && !transformSession) return;
+    if (typeof window === 'undefined') return;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (reducedMotion) return;
+
+    const timer = window.setInterval(() => {
+      marchOffsetRef.current = (marchOffsetRef.current + 1) % 8;
+      drawOverlayCanvas();
+    }, 110);
+    return () => window.clearInterval(timer);
+  }, [selection, transformSession, drawOverlayCanvas]);
+
+  // Cancel stale transform preview if active layer or skin format changes underneath it
+  useEffect(() => {
+    const activeTransform = useToolStore.getState().transformSession;
+    if (!activeTransform) return;
+    if (activeTransform.layerId !== selectedLayerId || activeTransform.format !== format) {
+      cancelSelectionTransform();
+    }
+  }, [selectedLayerId, format]);
+
+  // Imperative subscription to synchronized 2D <-> 3D hover bus (zero React re-renders)
+  useEffect(() => {
+    const unsub = hoverSyncBus.subscribe((state) => {
+      if (state?.source !== '2d') {
+        drawOverlayCanvas();
+      }
+    });
+    return () => {
+      unsub();
+      hoverSyncBus.clearFromSource('2d');
+    };
+  }, [drawOverlayCanvas]);
+
+  // Refresh active 2D->3D hover metadata immediately when tool, color, size, model, or UV region changes
+  useEffect(() => {
+    if (mode2d === 'pan') {
+      hoverSyncBus.clearFromSource('2d');
+      drawOverlayCanvas();
+      return;
+    }
+    const pt = localHoverPxRef.current;
+    if (!pt || draggingModeRef.current) return;
+    const targets = resolve2dPixelTo3dTargets(pt.x, pt.y, model, format, activeUvRegion);
+    const cap = TOOL_CAPABILITIES[activeTool2d];
+    hoverSyncBus.setHover({
+      source: '2d',
+      x: pt.x,
+      y: pt.y,
+      target: targets[0] ?? null,
+      extraTargets: targets.slice(1),
+      faceRect: targets[0]?.faceRect ?? null,
+      tool: activeTool2d,
+      toolMode:
+        activeTool2d === 'eraser'
+          ? 'erase'
+          : activeTool2d === 'eyedropper'
+            ? 'eyedropper'
+            : 'paint',
+      brushSize: cap?.hasSize ? toolSettings2d.brushSize : 1,
+      colorHex: normalizeOpaqueHex(primaryColor),
+      secondaryColorHex: normalizeOpaqueHex(secondaryColor),
+    });
+  }, [
+    activeTool2d,
+    primaryColor,
+    secondaryColor,
+    toolSettings2d.brushSize,
+    model,
+    format,
+    activeUvRegion,
+    mode2d,
+    drawOverlayCanvas,
+  ]);
 
   const getPixelFromEvent = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.floor((e.clientX - rect.left) / zoom);
-    const y = Math.floor((e.clientY - rect.top) / zoom);
+    const scaleX = rect.width / SKIN_WIDTH;
+    const scaleY = rect.height / texHeight;
+    if (scaleX <= 0 || scaleY <= 0) return null;
+    const x = Math.floor((e.clientX - rect.left) / scaleX);
+    const y = Math.floor((e.clientY - rect.top) / scaleY);
     if (x < 0 || y < 0 || x >= SKIN_WIDTH || y >= texHeight) return null;
     return { x, y };
+  };
+
+  const getContinuousTexelFromClient = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = rect.width / SKIN_WIDTH;
+    const scaleY = rect.height / texHeight;
+    if (scaleX <= 0 || scaleY <= 0) return null;
+    return {
+      x: (clientX - rect.left) / scaleX,
+      y: (clientY - rect.top) / scaleY,
+      cssX: clientX - rect.left,
+      cssY: clientY - rect.top,
+    };
+  };
+
+  const handleStartTransformDrag = (
+    target: Exclude<TransformHitTarget, null>,
+    e: React.PointerEvent<HTMLElement | SVGElement>,
+  ) => {
+    const session = useToolStore.getState().transformSession;
+    if (!session) return;
+    const cont = getContinuousTexelFromClient(e.clientX, e.clientY);
+    if (!cont) return;
+
+    e.preventDefault();
+    try {
+      containerRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active pointer id
+    }
+    draggingModeRef.current = 'transform';
+    setActiveTransformTarget(target);
+    transformDragRef.current = {
+      target,
+      startPointerTexel: { x: cont.x, y: cont.y },
+      startTransform: { ...session.transform },
+    };
+  };
+
+  const handleTransformPointerMove = (clientX: number, clientY: number, shiftKey: boolean) => {
+    const drag = transformDragRef.current;
+    if (!drag) return;
+    const cont = getContinuousTexelFromClient(clientX, clientY);
+    if (!cont) return;
+
+    if (drag.target === 'inside') {
+      const dx = Math.round(cont.x - drag.startPointerTexel.x);
+      const dy = Math.round(cont.y - drag.startPointerTexel.y);
+      applySelectionTransformState({
+        ...drag.startTransform,
+        centerX: drag.startTransform.centerX + dx,
+        centerY: drag.startTransform.centerY + dy,
+      });
+    } else if (drag.target === 'rotate') {
+      const nextAngle = computeRotatedTransformAngle(
+        drag.startTransform.centerX,
+        drag.startTransform.centerY,
+        drag.startPointerTexel.x,
+        drag.startPointerTexel.y,
+        cont.x,
+        cont.y,
+        drag.startTransform.angleDeg,
+        shiftKey,
+      );
+      applySelectionTransformState({ angleDeg: nextAngle });
+    } else {
+      const resized = computeResizedTransform(
+        drag.startTransform,
+        drag.target,
+        cont.x,
+        cont.y,
+        shiftKey,
+      );
+      applySelectionTransformState(resized);
+    }
   };
 
   const handleWellPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -716,12 +1141,10 @@ export const TextureEditor: React.FC = () => {
         x: panStartRef.current.px + (e.clientX - panStartRef.current.mx),
         y: panStartRef.current.py + (e.clientY - panStartRef.current.my),
       });
+      return;
     }
-  };
-
-  const handleWellPointerUp = () => {
-    if (draggingModeRef.current === 'pan') {
-      draggingModeRef.current = null;
+    if (draggingModeRef.current === 'transform') {
+      handleTransformPointerMove(e.clientX, e.clientY, e.shiftKey);
     }
   };
 
@@ -742,10 +1165,6 @@ export const TextureEditor: React.FC = () => {
       return;
     }
 
-    const pt = getPixelFromEvent(e);
-    if (!pt) return;
-
-    e.currentTarget.setPointerCapture(e.pointerId);
     const skinState = useSkinStore.getState();
     const toolState = useToolStore.getState();
     const editorState = useEditorStore.getState();
@@ -755,6 +1174,32 @@ export const TextureEditor: React.FC = () => {
     const uvRegion = skinState.activeUvRegion;
     const activeBuffer = layerBuffers.get(targetLayerId);
     const color = hexToRgba(toolState.primaryColor, 255);
+
+    // Interactive transform hit-test when transform handles/box are active
+    if (toolState.transformSession) {
+      const cont = getContinuousTexelFromClient(e.clientX, e.clientY);
+      const hit = cont
+        ? hitTestTransformHandle(
+            cont.cssX,
+            cont.cssY,
+            toolState.transformSession.transform,
+            editorState.zoom2d,
+          )
+        : null;
+      if (hit) {
+        handleStartTransformDrag(hit, e);
+        return;
+      }
+      commitSelectionTransform();
+      if (activeTool !== 'select') {
+        return;
+      }
+    }
+
+    const pt = getPixelFromEvent(e);
+    if (!pt) return;
+
+    e.currentTarget.setPointerCapture(e.pointerId);
 
     // Clone source sampling via Alt+Click or active 2D Pick Source mode
     if (activeTool === 'clone' && (e.altKey || toolState.clonePickingPane === '2d')) {
@@ -857,10 +1302,16 @@ export const TextureEditor: React.FC = () => {
     }
 
     if (activeTool === 'move') {
+      if (toolState.selection) {
+        if (enterSelectionTransform()) {
+          handleStartTransformDrag('inside', e);
+        }
+        return;
+      }
       draggingModeRef.current = 'move';
       shapeStartRef.current = pt;
       moveSnapshotRef.current = cloneBuffer(buffer);
-      moveStartSelectionRef.current = toolState.selection ? { ...toolState.selection } : null;
+      moveStartSelectionRef.current = null;
       return;
     }
 
@@ -922,13 +1373,82 @@ export const TextureEditor: React.FC = () => {
       return;
     }
 
-    const pt = getPixelFromEvent(e);
-    setHoverPx(pt);
+    if (draggingModeRef.current === 'transform') {
+      handleTransformPointerMove(e.clientX, e.clientY, e.shiftKey);
+      return;
+    }
 
-    if (!pt || !draggingModeRef.current) return;
+    const pt = getPixelFromEvent(e);
+    const prevHover = localHoverPxRef.current;
+    const hoverChanged =
+      (prevHover === null && pt !== null) ||
+      (prevHover !== null && pt === null) ||
+      (prevHover !== null && pt !== null && (prevHover.x !== pt.x || prevHover.y !== pt.y));
+
+    localHoverPxRef.current = pt;
 
     const skinState = useSkinStore.getState();
     const toolState = useToolStore.getState();
+    const editorState = useEditorStore.getState();
+
+    if (!draggingModeRef.current && toolState.transformSession && editorState.mode2d !== 'pan') {
+      const cont = getContinuousTexelFromClient(e.clientX, e.clientY);
+      const hit = cont
+        ? hitTestTransformHandle(
+            cont.cssX,
+            cont.cssY,
+            toolState.transformSession.transform,
+            editorState.zoom2d,
+          )
+        : null;
+      setHoveredTransformTarget((prev) => (prev === hit ? prev : hit));
+    } else if (hoveredTransformTarget !== null && !draggingModeRef.current) {
+      setHoveredTransformTarget(null);
+    }
+
+    if (!draggingModeRef.current && editorState.mode2d !== 'pan') {
+      if (pt) {
+        const activeTool = toolState.activeTool2d;
+        const cap = TOOL_CAPABILITIES[activeTool];
+        const settings = toolState.settingsByTool[activeTool];
+        const targets = resolve2dPixelTo3dTargets(
+          pt.x,
+          pt.y,
+          skinState.model,
+          skinState.format,
+          skinState.activeUvRegion,
+        );
+        hoverSyncBus.setHover({
+          source: '2d',
+          x: pt.x,
+          y: pt.y,
+          target: targets[0] ?? null,
+          extraTargets: targets.slice(1),
+          faceRect: targets[0]?.faceRect ?? null,
+          tool: activeTool,
+          toolMode:
+            activeTool === 'eraser'
+              ? 'erase'
+              : activeTool === 'eyedropper'
+                ? 'eyedropper'
+                : 'paint',
+          brushSize: cap?.hasSize ? settings.brushSize : 1,
+          colorHex: normalizeOpaqueHex(toolState.primaryColor),
+          secondaryColorHex: normalizeOpaqueHex(toolState.secondaryColor),
+        });
+      } else {
+        hoverSyncBus.clearFromSource('2d');
+      }
+      if (hoverChanged || hoverSyncBus.getSnapshot()?.source === '3d') {
+        drawOverlayCanvas();
+      }
+    } else if (hoverChanged) {
+      hoverSyncBus.clearFromSource('2d');
+      drawOverlayCanvas();
+    }
+
+    if (!pt || !draggingModeRef.current) return;
+
     const selectSettings = toolState.settingsByTool.select;
 
     if (draggingModeRef.current === 'shape' || draggingModeRef.current === 'gradient') {
@@ -1009,7 +1529,13 @@ export const TextureEditor: React.FC = () => {
 
   const handlePointerUp = () => {
     const mode = draggingModeRef.current;
+    if (!mode) return;
     draggingModeRef.current = null;
+    if (mode === 'transform') {
+      transformDragRef.current = null;
+      setActiveTransformTarget(null);
+      return;
+    }
     const skinState = useSkinStore.getState();
     const toolState = useToolStore.getState();
     const editorState = useEditorStore.getState();
@@ -1162,6 +1688,9 @@ export const TextureEditor: React.FC = () => {
   };
 
   const handleSelect2DTool = (item: Tool2DActionItem) => {
+    if (useToolStore.getState().transformSession && item.toolId !== 'move') {
+      commitSelectionTransform();
+    }
     setActivePane('2d');
     setMode2d('tool');
     setTool2d(item.toolId);
@@ -1213,10 +1742,10 @@ export const TextureEditor: React.FC = () => {
                           aria-label={`2D ${item.label} (${item.shortcut})`}
                           aria-pressed={active}
                           className={cn(
-                            'flex h-6 w-[22px] items-center justify-center rounded-[4px] border transition-colors',
+                            'flex h-6 w-[22px] items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                             active
-                              ? 'border-[#84cc16]/75 bg-[#84cc16]/18 text-[#a3e635]'
-                              : 'border-transparent text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                              ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                              : 'border-transparent text-[#8f98a6] hover:border-[#2f3642] hover:bg-[#242931] hover:text-[#e8ecf2]',
                           )}
                         >
                           {getTool2DIcon(item.key)}
@@ -1245,17 +1774,20 @@ export const TextureEditor: React.FC = () => {
                     aria-label="2D tool settings"
                     aria-expanded={settingsOpen}
                     className={cn(
-                      'flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap',
+                      'flex h-6 items-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                       settingsOpen
-                        ? 'border-[#84cc16]/70 bg-[#20261e] text-[#a3e635]'
-                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                        ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                     )}
                   >
                     <SlidersHorizontal className="h-3 w-3 shrink-0" />
                     <span>{activeCap2d.label}</span>
-                    {activeCap2d.hasSize && (
+                    {(activeCap2d.hasSize || activeCap2d.hasCluster) && (
                       <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
-                        {toolSettings2d.brushSize}px
+                        {activeCap2d.hasCluster
+                          ? toolSettings2d.clusterSize
+                          : toolSettings2d.brushSize}
+                        px
                       </span>
                     )}
                   </button>
@@ -1298,26 +1830,21 @@ export const TextureEditor: React.FC = () => {
           <span className="text-[10px] font-[var(--font-mono)] tabular-nums text-[#7b8594]">
             {SKIN_WIDTH}×{texHeight}
           </span>
-          <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] p-0.5">
+          <SegmentedGroup>
             {(['base', 'outer'] as const).map((regionId) => {
               const isSelected = activeUvRegion === regionId;
               const label = regionId === 'base' ? 'Inner UV' : 'Outer UV';
               return (
                 <Tooltip key={regionId}>
                   <TooltipTrigger asChild>
-                    <button
-                      type="button"
+                    <SegmentedButton
+                      selected={isSelected}
+                      size="xs"
                       onClick={() => setActiveUvRegion(regionId)}
                       aria-pressed={isSelected}
-                      className={cn(
-                        'h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors whitespace-nowrap',
-                        isSelected
-                          ? 'bg-[#262c36] text-[#a3e635]'
-                          : 'text-[#8f98a6] hover:text-[#e8ecf2]',
-                      )}
                     >
                       {label}
-                    </button>
+                    </SegmentedButton>
                   </TooltipTrigger>
                   <TooltipContent side="bottom">
                     <TooltipLabel label={`Show ${regionId === 'base' ? 'Inner' : 'Outer'} UV Guides`} />
@@ -1332,7 +1859,7 @@ export const TextureEditor: React.FC = () => {
                     tabIndex={0}
                     aria-label={`Editing layer: ${selectedLayer.name}`}
                     className={cn(
-                      'max-w-[96px] truncate px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      'max-w-[96px] truncate border-l border-[#262b34] px-1.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                       isolatedLayerId ? 'text-[#fbbf24]' : 'text-[#8f98a6]',
                     )}
                   >
@@ -1347,19 +1874,19 @@ export const TextureEditor: React.FC = () => {
                 </TooltipContent>
               </Tooltip>
             )}
-          </div>
+          </SegmentedGroup>
         </div>
 
         {/* 2D View Controls: Zoom, Fit, Pan, Pixel Grid, UV Highlight, Labels */}
         <div className="flex flex-wrap items-center gap-1 shrink-0">
-          <div className="flex items-center gap-0.5 rounded-[4px] border border-[#2b303a] bg-[#121417] px-0.5 h-6">
+          <div className="flex items-center gap-0.5 rounded-none border border-[#2b303a] bg-[#121417] px-0.5 h-6">
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   onClick={() => stepZoom2d(-1)}
                   aria-label="Zoom out 2D canvas"
-                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                  className="flex h-5 w-5 items-center justify-center rounded-none text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                 >
                   <ZoomOut className="h-3 w-3" />
                 </button>
@@ -1377,7 +1904,7 @@ export const TextureEditor: React.FC = () => {
                   type="button"
                   onClick={() => stepZoom2d(1)}
                   aria-label="Zoom in 2D canvas"
-                  className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2]"
+                  className="flex h-5 w-5 items-center justify-center rounded-none text-[#8f98a6] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
                 >
                   <ZoomIn className="h-3 w-3" />
                 </button>
@@ -1395,7 +1922,7 @@ export const TextureEditor: React.FC = () => {
                 data-action="fit-2d"
                 onClick={requestFit2d}
                 aria-label="Fit 2D texture to view"
-                className="flex h-6 items-center gap-1 rounded-[4px] border border-[#2b303a] bg-[#121417] px-1.5 text-[10px] font-medium text-[#c5ccd7] hover:border-[#3e4654] hover:text-[#e8ecf2]"
+                className="flex h-6 items-center gap-1 rounded-none border border-[#2b303a] bg-[#121417] px-1.5 text-[10px] font-medium text-[#c5ccd7] transition-colors hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
               >
                 <Maximize2 className="h-3 w-3" />
                 <span>Fit</span>
@@ -1413,10 +1940,10 @@ export const TextureEditor: React.FC = () => {
                 aria-label="Pan 2D canvas"
                 aria-pressed={mode2d === 'pan'}
                 className={cn(
-                  'flex h-6 items-center gap-1 rounded-[4px] border px-1.5 text-[10px] font-medium transition-colors',
+                  'flex h-6 items-center gap-1 rounded-none border px-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   mode2d === 'pan'
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:text-[#e8ecf2]',
+                    ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                 )}
               >
                 <Hand className="h-3 w-3" />
@@ -1434,10 +1961,10 @@ export const TextureEditor: React.FC = () => {
                 aria-label="Toggle 2D pixel grid"
                 aria-pressed={showPixelGrid}
                 className={cn(
-                  'flex h-6 w-6 items-center justify-center rounded-[4px] border transition-colors',
+                  'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   showPixelGrid
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:text-[#e8ecf2]',
+                    ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                 )}
               >
                 <Grid3x3 className="h-3 w-3" />
@@ -1454,10 +1981,10 @@ export const TextureEditor: React.FC = () => {
                 aria-label="Toggle UV region outlines"
                 aria-pressed={showRegionOutlines}
                 className={cn(
-                  'flex h-6 w-6 items-center justify-center rounded-[4px] border transition-colors',
+                  'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   showRegionOutlines
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:text-[#e8ecf2]',
+                    ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                 )}
               >
                 <Frame className="h-3 w-3" />
@@ -1474,10 +2001,10 @@ export const TextureEditor: React.FC = () => {
                 aria-label="Toggle texture region labels"
                 aria-pressed={showRegionLabels}
                 className={cn(
-                  'flex h-6 w-6 items-center justify-center rounded-[4px] border transition-colors',
+                  'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
                   showRegionLabels
-                    ? 'border-[#84cc16]/60 bg-[#84cc16]/16 text-[#a3e635]'
-                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:text-[#e8ecf2]',
+                    ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
                 )}
               >
                 <Tag className="h-3 w-3" />
@@ -1486,21 +2013,21 @@ export const TextureEditor: React.FC = () => {
             <TooltipContent>Toggle Texture Region Labels</TooltipContent>
           </Tooltip>
 
-          <select
-            aria-label="Highlight UV region by body part"
+          <CustomSelect
+            ariaLabel="Highlight UV region by body part"
+            triggerTestId="uv-body-part-select"
+            size="xs"
+            className="w-[106px]"
+            contentClassName="min-w-[128px]"
             value={activeBodyPart ?? 'all'}
-            onChange={(e) => {
-              const val = e.target.value;
-              setActiveBodyPart(val === 'all' ? null : (val as BodyPartId));
-            }}
-            className="h-6 rounded-[4px] border border-[#2b303a] bg-[#121417] px-1.5 text-[10px] text-[#c5ccd7] focus:border-[#84cc16] focus:outline-none"
-          >
-            {BODY_PART_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            onValueChange={(val) =>
+              setActiveBodyPart(val === 'all' ? null : (val as BodyPartId))
+            }
+            options={BODY_PART_OPTIONS.map((opt) => ({
+              value: opt.id,
+              label: opt.label,
+            }))}
+          />
         </div>
       </div>
 
@@ -1510,17 +2037,19 @@ export const TextureEditor: React.FC = () => {
         onWheel={handleWheel}
         onPointerDown={handleWellPointerDown}
         onPointerMove={handleWellPointerMove}
-        onPointerUp={handleWellPointerUp}
-        onPointerCancel={handleWellPointerUp}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onContextMenu={(e) => e.preventDefault()}
         className={cn(
           'relative flex flex-1 items-center justify-center overflow-hidden bg-[#121417] select-none',
           mode2d === 'pan' && 'cursor-grab active:cursor-grabbing',
         )}
       >
+        {/* Contextual Selection & Pixel Transformation Controls (zero canvas layout shift) */}
+        <SelectionBar />
         <div
           style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}
-          className="relative flex items-center justify-center rounded-[2px] border border-[#2f3641] shadow-lg"
+          className="relative flex items-center justify-center rounded-none border border-[#2f3641] shadow-lg"
         >
           <canvas
             ref={canvasRef}
@@ -1532,7 +2061,12 @@ export const TextureEditor: React.FC = () => {
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             onPointerLeave={() => {
-              setHoverPx(null);
+              localHoverPxRef.current = null;
+              hoverSyncBus.clearFromSource('2d');
+              drawOverlayCanvas();
+              if (!draggingModeRef.current) {
+                setHoveredTransformTarget(null);
+              }
               if (draggingModeRef.current === 'paint') handlePointerUp();
             }}
             className={cn(
@@ -1541,7 +2075,19 @@ export const TextureEditor: React.FC = () => {
                 ? 'cursor-grab active:cursor-grabbing'
                 : 'cursor-crosshair',
             )}
-            style={{ width: canvasW, height: canvasH }}
+            style={{
+              width: canvasW,
+              height: canvasH,
+              ...(mode2d !== 'pan' && transformSession
+                ? {
+                    cursor: getTransformCursorForTarget(
+                      activeTransformTarget ?? hoveredTransformTarget,
+                      transformSession.transform.angleDeg,
+                      activeTransformTarget !== null,
+                    ),
+                  }
+                : {}),
+            }}
           />
           <canvas
             ref={overlayCanvasRef}
@@ -1552,14 +2098,27 @@ export const TextureEditor: React.FC = () => {
             className="pointer-events-none absolute inset-0 block"
             style={{ width: canvasW, height: canvasH }}
           />
+          {transformSession && mode2d !== 'pan' && (
+            <SelectionTransformGizmo
+              transform={transformSession.transform}
+              zoom={zoom}
+              canvasW={canvasW}
+              canvasH={canvasH}
+              hoveredTarget={hoveredTransformTarget}
+              activeTarget={activeTransformTarget}
+              onHoverTarget={setHoveredTransformTarget}
+              onStartHandleDrag={(target, e) => handleStartTransformDrag(target, e)}
+            />
+          )}
         </div>
 
-        {/* Quiet Hover Coordinate Readout */}
-        {hoverPx && (
-          <div className="pointer-events-none absolute bottom-2 left-2.5 font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
-            ({hoverPx.x}, {hoverPx.y})
-          </div>
-        )}
+        {/* Quiet Hover Coordinate Readout (updated imperatively without React re-renders) */}
+        <div
+          ref={coordReadoutRef}
+          data-testid="hover-coord-readout"
+          style={{ display: 'none' }}
+          className="pointer-events-none absolute bottom-2 left-2.5 font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]"
+        />
       </div>
     </section>
   );

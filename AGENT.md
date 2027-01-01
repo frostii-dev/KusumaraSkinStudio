@@ -251,3 +251,105 @@ HTML5 drag-and-drop is replaced with Pointer Events (`5px` movement threshold):
 
 ### 5. Key Refinement Tests
 - `src/engine/uiRefinement.test.ts` — unit tests covering the tooltip ownership state machine (rapid switches, stale timers, leave/focus/blur/dismiss) and layer drag geometry (top/middle/bottom insertion, no-op slots, edge auto-scroll, trash hit-testing, and protection rules).
+
+---
+
+## Autosave, Per-Layer Color Adjustments, and 3D Animations
+
+### 1. Browser Autosave, Session Recovery & Recent Projects (`src/engine/projectStorage.ts`, `src/components/RecentProjectsDialog.tsx`, `src/components/RecoveryDialog.tsx`)
+- **Storage Architecture**: Uses **IndexedDB** (`kusumara-skin-studio-db`, stores `projects` and `session`) to store full lossless `.kssp` ZIP archive bytes alongside metadata (`name`, `model`, `skinFormat`, `layerCount`, `updatedAt`, `hasUnsavedChanges`, `byteSize`) and a crisp 64×64 pixel-art face thumbnail (`renderBufferThumbnailDataUrl`). Falls back gracefully to in-memory storage when IndexedDB is unavailable (such as Node unit tests or restricted private browsing), surfacing quota errors cleanly.
+- **Autosave & Recovery Flow**:
+  - Edits that set `hasUnsavedChanges = true` trigger a debounced autosave (`1200ms`) in `src/App.tsx`, updating both the `session` recovery snapshot and the `projects` list (keyed by stable `projectId`).
+  - `visibilitychange` (when hidden) and `pagehide` trigger an immediate background flush so unsaved work survives refreshes and tab closes.
+  - On startup, if an autosaved snapshot has `hasUnsavedChanges === true`, `RecoveryDialog` prompts the user to **Restore Session** or **Start Fresh** (discarding clears the autosave key).
+  - Manual `.kssp` saves clear the dirty autosave recovery snapshot and update the saved entry inside Recent Projects.
+- **Recent Projects List**: Accessible from **File → Recent Projects…** (`data-testid="toolbar-recent-projects-btn"`). Keeps up to **12** most recent projects (`MAX_RECENT_PROJECTS`), automatically pruning oldest entries via `selectProjectsToPrune()`. Supports **Open** (with unsaved-changes confirmation when dirty), **Download `.kssp`**, and **Delete**.
+
+### 2. Per-Layer Hue, Saturation, Brightness & Contrast (`src/engine/colorAdjust.ts`, `src/components/ColorAdjustDialog.tsx`)
+- **Pure Color Pipeline**: Straight-alpha RGB↔HSL rotation (`hue`: `-180°..+180°`), saturation scaling (`-100..+100`), brightness offset (`-100..+100`), and midpoint-centered contrast (`-100..+100`). Fully transparent pixels (`alpha === 0`) are left completely untouched.
+- **Live Preview & Single-Step Undo**: Opening **Adjust Colors…** from the Layer Panel **Stack Actions** menu or a layer row's **More Actions** menu (guarded by `checkSelectedLayerEditable()`) captures a pristine buffer snapshot. Dragging sliders updates the live layer buffer and bumps `textureVersion` via `previewLayerBuffer()` so both 2D and 3D views update immediately without polluting history. **Cancel** (or closing the dialog) restores the exact original snapshot; **Apply** commits a single sparse `pixels` Undo/Redo entry via `commitLayerBufferDiff()` (updating `isModified` when applied to a Base Skin).
+
+### 3. 3D Animation Cycles & Turntable (`src/engine/animations.ts`, `src/engine/SkinRenderer.ts`, `src/components/SkinViewport.tsx`, `src/components/PoseSelector.tsx`)
+- **Deterministic Rig Solver**: `sampleAnimationRig(mode, timeSec)` supports `'none'` (static 14 pose presets unchanged), `'idle'`, `'walk'`, and `'run'` using the exact `'YXZ'` Euler degree convention of `SkinRenderer` (opposite arm/leg swing and stride `bodyBobY` for walk/run; waist, neck, and shoulder rotations for idle).
+- **Grounded Idle Animation Constraint**:
+  - During `'idle'`, `sampleAnimationRig` outputs `bodyBobY: 0` strictly and keeps both legs unrotated (`{ rx: 0, ry: 0, rz: 0 }`) so feet remain flush at `y = 0` for both Classic and Slim models.
+  - `SkinRenderer` locks `characterRoot.position.y = 0` (clearing any residual `animBlendFromRootY` or previous pose vertical offset on entry and bypassing root-Y interpolation during `'idle'`), keeping root elevation numerically invariant while head, upper torso, and arms animate smoothly through joint rotations alone.
+- **Animation & Default Pose Compatibility**:
+  - **Automatic Default Pose Switch**: Enabling an animation (`idle`, `walk`, or `run`) via `useEditorStore.setAnimationMode` transitions `viewport.pose` once to `DEFAULT_POSE_ID` (`'default'`) through `resolveAnimationModeTransition()`. The reset never runs per-frame inside render loops.
+  - **Direct Static Pose Switching**: Selecting any static pose preset directly in `PoseSelector` (even while an animation is playing) calls `setPose(preset.id)`, which immediately stops animation (`animationMode = 'none'`), exits the animation render loop, and smoothly transitions the character to the chosen static pose without conflict. Subsequent pose selections update normally.
+  - **Re-enabling & Loading**: Turning an animation cycle back on resumes playback cleanly from the current skeleton pose back into `Default` via `computeTransitionBlendAlpha`. Loading a `.kssp` file with a saved pose calls `setPose()`, cleanly exiting any active animation.
+  - **Smooth Transitions**: Entering or switching animation cycles captures the current skeletal quaternions, arm offsets, and root elevation (with root Y locked to `0` for `'idle'`) and smoothly blends via C1 smoothstep (`computeTransitionBlendAlpha` over `ANIMATION_TRANSITION_DURATION_SEC = 0.22s`); returning to `'none'` smoothly slerps joints back to the target pose via `poseTransitionActive`.
+  - **Preview-Only Scope**: Pose and animation synchronization affects solely the 3D preview (`editorStore` & `SkinRenderer`) and never touches skin pixel buffers, UV mapping, layer state, or PNG exports.
+- **Independent Turntable & Paint Safety**: `turntable` smoothly rotates `characterRoot.rotation.y` at `TURNTABLE_RAD_PER_SEC` (`0.6 rad/s`), automatically suspends while actively painting in 3D (`setTurntableSuspended`), and resets cleanly to `0` when turned off.
+- **On-Demand Static Rendering**: Continuous `requestAnimationFrame` ticking only runs while an animation cycle is playing or turntable spin is active; static poses and paused animation frames stay strictly on-demand.
+- **Controls & Tooltips**: Exposed beside `PoseSelector` in the 3D dock (cycle selector popover with `Static`/`Idle`/`Walk`/`Run` + `0.5×`/`1×`/`1.5×`/`2×` speed, inline Play/Pause toggle when animating, and Turntable toggle). All controls strictly use the global custom `<Tooltip>` system with zero native `title` attributes.
+
+### 4. Opaque Brush Cursor Previews & Bidirectional 2D ↔ 3D Hover Sync (`src/engine/hoverSync.ts`)
+- **100% Opaque Hover Previews**: Hover cursor footprints in both the 2D `overlayCanvasRef` (`TextureEditor.tsx`) and 3D `cursorGroup` (`SkinRenderer.ts`) render at full opacity (`globalAlpha = 1`, `opacity = 1`, `toneMapped = false`) using solid normalized brush colors (`normalizeOpaqueHex`) and a high-contrast dual perimeter contour (`#0b0e14` + `#f8fafc`) so cursors remain crisp on light, dark, and matching-color skin pixels. Tool painting opacity (`brushOpacity`) continues to govern actual paint/fill commits without diluting hover previews.
+- **Bidirectional UV Hover Synchronization**:
+  - **2D → 3D (`resolve2dPixelTo3dTargets`)**: Hovering mapped pixels on the 2D canvas resolves `(part, layer, face, localX, localY)` via `SkinUV.ts` and highlights the matching 3D surface texel/footprint (`SkinRenderer.showHoverFromUvTargets`), respecting hidden parts/layers, Classic vs. Slim geometry, and `64×32` legacy mirroring while hiding on unmapped sheet areas or pointer leave.
+  - **3D → 2D (`resolve3dHitTo2dPixel`)**: Hovering the 3D character raycasts the visible mesh (supporting both `Paint 3D` and idle `Orbit` character hover, plus `64×32` mirrored limb reverse-mapping) and highlights the exact pixel + face-clipped brush footprint on the 2D overlay canvas.
+  - **Zero React Re-Renders on Pointer Move**: Pointer hover updates flow through an imperative pub/sub coordinator (`hoverSyncBus`), drawing solely onto `overlayCanvasRef`, updating the coordinate readout DOM ref (`data-testid="hover-coord-readout"`), and positioning `SkinRenderer`'s cursor group without triggering React re-renders or composite texture rebuilds.
+
+### 5. Tests
+- `src/engine/nextUpgrades.test.ts` — unit tests covering straight-alpha color adjustments, animation rig bounds & stride symmetry, pose-animation state synchronization & smooth transition curves, and IndexedDB storage helpers.
+- `src/engine/hoverSync.test.ts` — unit tests covering opaque hex normalization, bidirectional 2D ↔ 3D UV coordinate resolution (Classic/Slim, Inner/Outer, `64×32` mirrored limbs, unmapped pixels), `hoverSyncBus` source-scoped clearing, and animation ↔ static pose switching round-trips.
+
+---
+
+## Unified Square-Corner & Custom Dropdown Design System
+
+### 1. Square-Corner Tokens & Shared Primitives (`src/index.css`, `src/components/ui/*`)
+- **Zero-Radius Geometry**: `--radius: 0px` and `--control-radius: 0px` enforce crisp `0px` (`rounded-none`) geometry across all buttons, icon buttons, inputs, dropdown triggers/menus, segmented tabs, checkboxes/switches, sliders, tooltips, dialogs, popovers, panels, layer rows, thumbnails, badges, scrollbars, and alert callouts while keeping Lucide and geometric SVG icons untouched.
+- **Explicit Interactive States**: Controls never rely on color alone for state communication.
+  - `src/components/ui/button.tsx` standardizes variants (`default`, `secondary`, `ghost`, `outline`, `destructive`, `tool`, `toolActive`, `chip`, `chipActive`) and heights (`xs`, `sm`, `default`, `lg`, `icon*`), marking selected tool/chip states with bordered lime surfaces plus a bottom inset indicator bar (`shadow-[inset_0_-2px_0_0_#84cc16]`) and `focus-visible` lime rings.
+  - `src/components/ui/segmented.tsx` (`SegmentedGroup`, `SegmentedButton`) provides shared square-corner tab/segmented bars (`lime` and `neutral` tones) across toolbar view toggles, UV region selectors, 3D model toggles, and modal workflows.
+  - `src/components/ui/input.tsx` (`Input`) standardizes `xs` (`24px`), `sm` (`28px`), and `default` (`32px`) text fields.
+  - `src/index.css` defines `.studio-menu-item`, `.studio-menu-item-active`, `.studio-menu-item-accent`, `.studio-menu-item-destructive`, and `.studio-kbd` for unified popover menus and shortcut badges.
+
+### 2. Unified Custom Dropdown System (`src/components/ui/select.tsx`)
+- **No Native `<select>` Menus**: All visible browser-native `<select>` dropdowns across the workspace (Layer Blend Mode in `src/components/LayerPanel.tsx`, 2D Body Part UV highlight filter in `src/components/TextureEditor.tsx`, and Brush Preset selector in `src/components/BrushSettingsPanel.tsx`) are replaced with `@radix-ui/react-select` via `Select*` primitives and `<CustomSelect>`.
+- **Behavior & Accessibility**: Supports click-to-open/close, keyboard arrow navigation, `Enter`/`Space` selection, `Escape` dismissal, outside-click closing, `aria-label` trigger labeling, viewport-aware collision positioning (`position="popper"`, `collisionPadding={8}`), and scrollable long option lists with scroll buttons.
+- **Visual Consistency & Radix Empty-Value Guard**: Triggers and option items use `0px` corners, `#121417`/`#16191e` graphite surfaces, `#2b303a` borders, `#242931` highlighted hover rows, and `#1c2418` checked rows with left inset lime bars (`shadow-[inset_2px_0_0_0_#84cc16]`) and checkmarks. Because Radix `<Select.Item>` forbids `value=""`, unset states (such as custom brush preset mode when `activePresetId === null`) pass `value=""` to `<Select>` with `<SelectValue placeholder="…" />` without rendering an empty-string `<SelectItem>`.
+
+
+
+---
+
+## Specialized Minecraft Pixel-Art Brushes (`src/engine/skinDesignBrushes.ts`, `src/engine/advancedBrushes.ts`)
+
+To cover distinct Minecraft skin detailing workflows without duplicating existing tools:
+
+1. **Outline Brush (`outline`, Shortcut `O`)**:
+   - Captures a stroke-initial pixel snapshot so continuous drags do not recursively outline newly placed outline pixels.
+   - Supports **Inside**, **Outside**, and **Centered** placement (`1–3px` thickness, configurable alpha threshold, FG or custom outline color) using 8-connected Chebyshev distance for gap-free corners around both painted pixel shapes and active rectangular/freehand selections within UV face boundaries.
+2. **Pattern Stamp Brush (upgraded `texture`, Shortcut `T`)**:
+   - Extends the existing stamp tool rather than duplicating it, adding crisp pixel-art motifs (**Stripes**, **Checkerboard**, **Dots**, **Crosses**, **Diamond**, plus Bricks, Weave, Scales, Bark, and Custom), **Flip H / Flip V** transforms, rotation, scale (`1–3×`), spacing, and **Capture Selection** (`captureSelectionAsTextureStamp`) to stamp copied skin regions while preserving transparency.
+3. **Cluster Brush (`cluster`, Shortcut `Q`)**:
+   - Stamps cohesive pixel clusters (**Diagonal**, **Stepped**, **Diamond**, **Cross**, **Square**, or **5×5 Custom** matrix) with configurable size (`2–7px`), rotation/orientation, spacing, and live silhouette cursor previews.
+4. **Edge Highlight Brush (`edgeHighlight`, Shortcut `Y`)**:
+   - Inspects alpha borders and color-contrast edges within UV bounds to apply **Inner Edge** hue-preserving highlights or **Outer Rim** contours, filtered by edge normal direction (`All`, `Top-Left`, `Top`, `Top-Right`, `Left`, `Right`, `Bottom`) and sensitivity threshold.
+5. **Pixel Scatter Brush (`scatter`, Shortcut `Shift+N`)**:
+   - Emits deterministic seeded (`mulberry32`) spatial `1–3px` pixel specks/mini-clusters with configurable density, scatter spacing, randomness, and subtle HSV color variation without replacing `noise`'s in-place grain role.
+6. **Palette Remap Brush (`paletteRemap`, Shortcut `Shift+W`)**:
+   - Applies multiple enabled **Source → Target** color mapping rules simultaneously within tolerance while strictly preserving transparency (`alpha === 0`) and optionally transferring relative HSL lightness contrast (`paletteRemapPreserveLuminance`) across shaded ramps.
+
+---
+
+## Selection Transformation & Photoshop-Style Selection Boundary (`src/engine/selectionTransform.ts`, `src/engine/selectionWorkflow.ts`)
+
+1. **Photoshop-Style Marching-Ants Boundary (`extractSelectionBoundarySegments`, `src/components/TextureEditor.tsx`)**:
+   - Both rectangular selections and arbitrary pixel-mask selections (including lasso freehand and transformed patches) render crisp, pixel-aligned animated dashed boundaries via merged outer-perimeter edge segments (`#0b0e14` high-contrast solid base + `#ffffff` animated dashed marching ants at `110ms` intervals, automatically pausing under `prefers-reduced-motion: reduce)`).
+   - Selection boundaries apply zero interior tint wash so underlying skin pixels stay unobstructed, remain clearly visible over transparent checkerboard areas and canvas edges across zoom levels `1x–20x` and varying DPRs.
+2. **Real Pixel Content Transformation (`renderSelectionTransform`, `SelectionTransformGizmo.tsx`, `SelectionBar.tsx`)**:
+   - **Move**: Dragging inside the selection box (with Move tool `V` or during active Transform `Ctrl+T`) lifts and repositions the selected pixel patch cleanly onto integer grid coordinates, clearing only the source region from `underlayBuffer` and updating both 2D and 3D views live.
+   - **Rotate**: Dragging the external rotation handle (`rotate`, connected to top edge midpoint `n`) rotates selected pixel content smoothly (`Shift` snaps to `15°` increments); contextual `SelectionBar` provides `90°`, `180°`, and `270°` quick presets plus custom numerical angles (`-360°..360°`).
+   - **Resize**: Eight square (`0px` radius) corner and edge handles (`nw`, `n`, `ne`, `e`, `se`, `s`, `sw`, `w`) pin the opposite anchor corner/edge in skin space (`Shift` locks aspect ratio on corners), accompanied by custom numeric `W`/`H` inputs.
+   - **Flip**: Horizontal (`Flip H`) and vertical (`Flip V`) pixel flips mirror content cleanly inside the selection frame.
+   - **Pixel-Art Fidelity & Bounds**: Uses pure nearest-neighbor resampling with exact integer grid alignment on cardinal `90°` multiples, strict straight-alpha preservation (never writing opaque black or punching holes from transparent selected pixels), and strict clipping at `64×64` / `64×32` boundaries without wrap-around.
+3. **Commit, Cancel, Reset, Clipboard & Undo Safety**:
+   - Live previews update the active layer buffer via `previewLayerBuffer()` without cluttering history; **Apply (`Enter`)** commits a single sparse `pixels` diff via `commitLayerBufferDiff()` (`Ctrl+Z`/`Ctrl+Y` undo/redo in one atomic step); **Cancel (`Esc`)** restores exact pre-transform layer pixels and selection; **Reset** restores initial geometry/pixels while staying in transform mode.
+   - **Copy (`Ctrl+C`)**, **Cut (`Ctrl+X`)**, **Paste (`Ctrl+V`)**, and **Clear (`Del`/`Backspace`)** respect active-layer isolation and editable guards (`checkSelectedLayerEditable`).
+4. **Tests**:
+   - `src/engine/selectionTransform.test.ts` — unit tests covering cardinal integer exactness, nearest-neighbor scaling & custom-angle zero-blur, H/V flips, irregular masks, transparent-pixel boundary persistence, `64×32` boundary clipping, opposite-anchor resize, gizmo handle hit-testing, and Copy/Cut/Paste/Clear operations.
+

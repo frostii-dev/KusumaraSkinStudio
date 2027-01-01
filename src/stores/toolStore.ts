@@ -5,16 +5,22 @@ import type {
   BrushPreset,
   CloneOrientationMode,
   CloneSourcePoint,
+  ClusterShapeId,
   DitherPatternId,
+  EdgeHighlightDirection,
+  EdgeHighlightMode,
   GradientColorMode,
   GradientStop,
   GradientType,
   MirrorSettings,
+  OutlinePlacement,
+  PaletteRemapRule,
   SelectionCombineMode,
   SelectionRect,
   SelectionShapeMode,
   ShadingDirection,
   ShadingMode,
+  TextureCustomStamp,
   TexturePatternId,
   ToolId,
   ToolSettings,
@@ -36,6 +42,10 @@ import {
   isToolSupportedIn2D,
   isToolSupportedIn3D,
 } from '../engine/workspaceTools';
+import type {
+  SelectionClipboard,
+  SelectionTransformSession,
+} from '../engine/selectionTransform';
 
 const PALETTE_STORAGE_KEY = 'mc-skin-studio-palette-v1';
 
@@ -115,6 +125,8 @@ export interface ToolStoreState {
   mirror: MirrorSettings;
   settingsByTool: Record<ToolId, ToolSettings>;
   selection: SelectionRect | null;
+  transformSession: SelectionTransformSession | null;
+  clipboard: SelectionClipboard | null;
   cloneSource: CloneSourcePoint | null;
   clonePickingPane: WorkspacePaneId | null;
   brushPresets: BrushPreset[];
@@ -163,9 +175,42 @@ export interface ToolStoreState {
 
   setTexturePattern: (pattern: TexturePatternId) => void;
   setTextureScale: (scale: number) => void;
+  setTextureFlipH: (flipH: boolean) => void;
+  setTextureFlipV: (flipV: boolean) => void;
   toggleTextureMatrixCell: (index: number) => void;
+  setTextureCustomStamp: (stamp: TextureCustomStamp | null) => void;
+
+  setOutlineUseFg: (useFg: boolean) => void;
+  setOutlineColor: (color: string) => void;
+  setOutlineThickness: (thickness: number) => void;
+  setOutlinePlacement: (placement: OutlinePlacement) => void;
+  setOutlineAlphaThreshold: (threshold: number) => void;
+
+  setClusterShape: (shape: ClusterShapeId) => void;
+  setClusterSize: (size: number) => void;
+  toggleClusterMatrixCell: (index: number) => void;
+
+  setEdgeHighlightMode: (mode: EdgeHighlightMode) => void;
+  setEdgeHighlightDirection: (direction: EdgeHighlightDirection) => void;
+  setEdgeHighlightIntensity: (intensity: number) => void;
+  setEdgeHighlightThreshold: (threshold: number) => void;
+
+  setScatterDensity: (density: number) => void;
+  setScatterSpacing: (spacing: number) => void;
+  setScatterFragmentSize: (size: 1 | 2 | 3) => void;
+  setScatterRandomness: (randomness: number) => void;
+  setScatterColorVariation: (variation: number) => void;
+  randomizeScatterSeed: () => void;
+
+  addPaletteRemapRule: (source?: string, target?: string) => void;
+  updatePaletteRemapRule: (id: string, patch: Partial<PaletteRemapRule>) => void;
+  removePaletteRemapRule: (id: string) => void;
+  setPaletteRemapTolerance: (tolerance: number) => void;
+  setPaletteRemapPreserveLuminance: (preserve: boolean) => void;
 
   setSelection: (rect: SelectionRect | null) => void;
+  setTransformSession: (session: SelectionTransformSession | null) => void;
+  setClipboard: (clipboard: SelectionClipboard | null) => void;
   setSelectionShape: (shape: SelectionShapeMode) => void;
   setSelectionCombine: (combine: SelectionCombineMode) => void;
 
@@ -198,6 +243,8 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
   mirror: { ...DEFAULT_MIRROR_SETTINGS },
   settingsByTool: createSettingsByToolMap(),
   selection: null,
+  transformSession: null,
+  clipboard: null,
   cloneSource: null,
   clonePickingPane: null,
   brushPresets: typeof window !== 'undefined' ? loadSavedBrushPresets() : [],
@@ -463,6 +510,16 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
       }),
     })),
 
+  setTextureFlipH: (textureFlipH) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'texture', { textureFlipH }),
+    })),
+
+  setTextureFlipV: (textureFlipV) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'texture', { textureFlipV }),
+    })),
+
   toggleTextureMatrixCell: (index) =>
     set((s) => {
       const next = [...s.settingsByTool.texture.textureCustomMatrix];
@@ -473,11 +530,201 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
         settingsByTool: patchToolInMap(s.settingsByTool, 'texture', {
           texturePattern: 'custom',
           textureCustomMatrix: next,
+          textureCustomStamp: null,
         }),
       };
     }),
 
+  setTextureCustomStamp: (textureCustomStamp) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'texture', {
+        textureCustomStamp,
+        ...(textureCustomStamp ? { texturePattern: 'custom' as const } : {}),
+      }),
+    })),
+
+  setOutlineUseFg: (outlineUseFg) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'outline', { outlineUseFg }),
+    })),
+
+  setOutlineColor: (outlineColor) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'outline', {
+        outlineColor: outlineColor.toLowerCase(),
+      }),
+    })),
+
+  setOutlineThickness: (thickness) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'outline', {
+        outlineThickness: Math.max(1, Math.min(3, Math.round(thickness))),
+      }),
+    })),
+
+  setOutlinePlacement: (outlinePlacement) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'outline', { outlinePlacement }),
+    })),
+
+  setOutlineAlphaThreshold: (threshold) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'outline', {
+        outlineAlphaThreshold: Math.max(1, Math.min(255, Math.round(threshold))),
+      }),
+    })),
+
+  setClusterShape: (clusterShape) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'cluster', { clusterShape }),
+    })),
+
+  setClusterSize: (size) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'cluster', {
+        clusterSize: Math.max(2, Math.min(7, Math.round(size))),
+      }),
+    })),
+
+  toggleClusterMatrixCell: (index) =>
+    set((s) => {
+      const next = [...s.settingsByTool.cluster.clusterCustomMatrix];
+      if (index >= 0 && index < 25) {
+        next[index] = next[index] ? 0 : 1;
+      }
+      return {
+        settingsByTool: patchToolInMap(s.settingsByTool, 'cluster', {
+          clusterShape: 'custom',
+          clusterCustomMatrix: next,
+        }),
+      };
+    }),
+
+  setEdgeHighlightMode: (edgeHighlightMode) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'edgeHighlight', { edgeHighlightMode }),
+    })),
+
+  setEdgeHighlightDirection: (edgeHighlightDirection) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'edgeHighlight', { edgeHighlightDirection }),
+    })),
+
+  setEdgeHighlightIntensity: (intensity) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'edgeHighlight', {
+        edgeHighlightIntensity: Math.max(0.05, Math.min(1, intensity)),
+      }),
+    })),
+
+  setEdgeHighlightThreshold: (threshold) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'edgeHighlight', {
+        edgeHighlightThreshold: Math.max(10, Math.min(200, Math.round(threshold))),
+      }),
+    })),
+
+  setScatterDensity: (density) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'scatter', {
+        scatterDensity: Math.max(0.1, Math.min(1, density)),
+      }),
+    })),
+
+  setScatterSpacing: (spacing) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'scatter', {
+        scatterSpacing: Math.max(1, Math.min(6, Math.round(spacing))),
+      }),
+    })),
+
+  setScatterFragmentSize: (scatterFragmentSize) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'scatter', { scatterFragmentSize }),
+    })),
+
+  setScatterRandomness: (randomness) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'scatter', {
+        scatterRandomness: Math.max(0, Math.min(1, randomness)),
+      }),
+    })),
+
+  setScatterColorVariation: (variation) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'scatter', {
+        scatterColorVariation: Math.max(0, Math.min(1, variation)),
+      }),
+    })),
+
+  randomizeScatterSeed: () =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'scatter', {
+        scatterSeed: (s.settingsByTool.scatter.scatterSeed * 1664525 + 1013904223) >>> 0,
+      }),
+    })),
+
+  addPaletteRemapRule: (source = '#3b4f91', target = '#84cc16') =>
+    set((s) => {
+      const prev = s.settingsByTool.paletteRemap.paletteRemapRules;
+      if (prev.length >= 8) return s;
+      const next: PaletteRemapRule = {
+        id: `remap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        source: source.toLowerCase(),
+        target: target.toLowerCase(),
+        enabled: true,
+      };
+      return {
+        settingsByTool: patchToolInMap(s.settingsByTool, 'paletteRemap', {
+          paletteRemapRules: [...prev, next],
+        }),
+      };
+    }),
+
+  updatePaletteRemapRule: (id, patch) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'paletteRemap', {
+        paletteRemapRules: s.settingsByTool.paletteRemap.paletteRemapRules.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                ...patch,
+                ...(patch.source ? { source: patch.source.toLowerCase() } : {}),
+                ...(patch.target ? { target: patch.target.toLowerCase() } : {}),
+              }
+            : r,
+        ),
+      }),
+    })),
+
+  removePaletteRemapRule: (id) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'paletteRemap', {
+        paletteRemapRules: s.settingsByTool.paletteRemap.paletteRemapRules.filter(
+          (r) => r.id !== id,
+        ),
+      }),
+    })),
+
+  setPaletteRemapTolerance: (tolerance) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'paletteRemap', {
+        paletteRemapTolerance: Math.max(0, Math.min(100, Math.round(tolerance))),
+      }),
+    })),
+
+  setPaletteRemapPreserveLuminance: (paletteRemapPreserveLuminance) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'paletteRemap', {
+        paletteRemapPreserveLuminance,
+      }),
+    })),
+
   setSelection: (selection) => set({ selection }),
+
+  setTransformSession: (transformSession) => set({ transformSession }),
+
+  setClipboard: (clipboard) => set({ clipboard }),
 
   setSelectionShape: (selectionShape) =>
     set((s) => ({
