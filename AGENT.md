@@ -555,3 +555,15 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 - The 2D well (`containerRef`) zooms with the vertical wheel, one level per accumulated 40 px (`WHEEL_ZOOM_STEP_PX`). Horizontal wheel events (`deltaY === 0`) are ignored and keep their default behaviour. Ctrl+wheel (trackpad pinch) also zooms the editor and is prevented.
 - The listener is attached natively with `{ passive: false }` in a `useEffect` and removed on cleanup. Do not use React `onWheel` with `preventDefault()`. React registers wheel listeners as passive, so the call is ignored and the browser logs "Unable to preventDefault inside passive event listener invocation."
 - Other wheel handlers must not call `preventDefault()`. `SelectionBar` only calls `stopPropagation()`, and the 3D viewport's OrbitControls manage their own listeners.
+
+---
+
+## Separate Selection to New Layer (`src/engine/selectionWorkflow.ts`, `src/engine/selectionTransform.ts`, `src/stores/skinStore.ts`, `src/components/SelectionBar.tsx`)
+
+- **Action**: the `Separate` button in the floating selection bar (`data-testid="selection-separate-layer-btn"`) calls `separateSelectionToNewLayer()`. It copies only the selected texels of the active layer into a new paint layer named `Separated Selection`, placed directly above the source.
+- **Pixel extraction**: `extractSelectionToBuffer()` returns a full-size texture buffer. Selected texels keep their original indices, and everything else is transparent (`0,0,0,0`). Rectangles and masks are clamped to the texture bounds, so edge-touching selections are handled. The source buffer is never modified. `countSelectedPixels()` drives the disabled state.
+- **Properties**: the new layer inherits `visible`, `opacity`, and `blendMode`. It is unlocked and has no mask. The source mask is not copied.
+- **Guards**: the action is blocked with a toast or disabled during a live transform, with no selection, with a selection that covers no texels, on adjustment layers, and while mask editing is active.
+- **History**: one `layer-add` entry labelled `Separate Selection to New Layer`. Undo removes the layer and restores the selection to the previous layer. Redo restores it with identical pixels.
+- **Store action**: `separateSelectionToNewLayer(sourceLayerId, pixels)` in `skinStore.ts` mirrors `duplicateLayer`, but takes the pixel buffer as an argument and does not copy the source mask.
+- **Tests**: `src/engine/separateSelection.test.ts` covers the store action, undo/redo, repeated operations, and the guards. `src/engine/selectionTransform.test.ts` covers extraction for rectangles, masks, edges, 64×32 skins, and empty selections. `separateSelection.test.ts` stubs `window.setTimeout` because `editorStore.showToast` needs it.

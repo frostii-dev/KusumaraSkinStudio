@@ -256,6 +256,7 @@ interface SkinStoreState {
 
   createBaseLayer: (mode?: 'transparent' | 'mannequin', name?: string) => LayerActionResult;
   duplicateLayer: (layerId: string) => LayerActionResult;
+  separateSelectionToNewLayer: (sourceLayerId: string, pixels: Uint8ClampedArray) => LayerActionResult;
   deleteLayer: (layerId: string) => LayerActionResult;
   renameLayer: (layerId: string, name: string) => LayerActionResult;
   reorderLayers: (fromId: string, toId: string, position: 'above' | 'below') => void;
@@ -942,6 +943,61 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
         buffer: cloneBuffer(newBuf),
         ...(newMask ? { maskBuffer: cloneBuffer(newMask) } : {}),
       },
+      prevSelectedLayerId: state.selectedLayerId,
+      nextSelectedLayerId: newId,
+    });
+    const counts = historyManager.getCounts();
+
+    set((s) => ({
+      layers: nextLayers,
+      selectedLayerId: newId,
+      activeMaskLayerId: null,
+      isolatedLayerId: s.isolatedLayerId ? newId : null,
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+    return { ok: true };
+  },
+
+  separateSelectionToNewLayer: (sourceLayerId, pixels) => {
+    const state = get();
+    const idx = state.layers.findIndex((l) => l.id === sourceLayerId);
+    if (idx < 0) return { ok: false, reason: 'Layer not found.' };
+    const srcLayer = state.layers[idx];
+    if (srcLayer.type === 'adjustment') {
+      return { ok: false, reason: 'Adjustment layers have no pixels to separate.' };
+    }
+    if (pixels.length !== createEmptyLayerBuffer(state.format).length) {
+      return { ok: false, reason: 'Selection buffer does not match the skin format.' };
+    }
+
+    const newId = createLayerId();
+    // Visibility, opacity, and blend mode carry over. Lock state and masks do not:
+    // the new layer is editable and holds only the selected pixels.
+    const newLayer: SkinLayer = {
+      id: newId,
+      name: 'Separated Selection',
+      visible: srcLayer.visible,
+      opacity: srcLayer.opacity,
+      blendMode: srcLayer.blendMode,
+      locked: false,
+    };
+
+    const newBuf = cloneBuffer(pixels);
+    layerBuffers.set(newId, newBuf);
+
+    const insertIdx = idx + 1;
+    const nextLayers = [...state.layers];
+    nextLayers.splice(insertIdx, 0, newLayer);
+
+    historyManager.pushEntry({
+      kind: 'layer-add',
+      label: 'Separate Selection to New Layer',
+      index: insertIdx,
+      snapshot: { layer: cloneSkinLayerMeta(newLayer), buffer: cloneBuffer(newBuf) },
       prevSelectedLayerId: state.selectedLayerId,
       nextSelectedLayerId: newId,
     });

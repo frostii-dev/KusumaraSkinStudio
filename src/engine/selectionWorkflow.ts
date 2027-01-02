@@ -17,6 +17,7 @@ import {
   createPasteTransformSession,
   createSelectionTransformSession,
   cutSelectionToClipboard,
+  extractSelectionToBuffer,
   renderSelectionTransform,
   type SelectionTransformSession,
   type SelectionTransformState,
@@ -369,5 +370,51 @@ export function fillActiveSelectionWithFg(): boolean {
     }
     useEditorStore.getState().showToast('Filled selection', 'success');
   }
+  return true;
+}
+
+/** Why "Separate Selection to New Layer" cannot run right now, or null when it can. */
+export function getSeparateSelectionBlockReason(): string | null {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) return 'Finish or cancel the transform first';
+  if (!toolState.selection) return 'Create a selection first';
+  const skin = useSkinStore.getState();
+  const layer = skin.layers.find((l) => l.id === skin.selectedLayerId);
+  if (!layer) return 'Select a layer first';
+  if (layer.type === 'adjustment') return 'Adjustment layers have no pixels to separate';
+  if (skin.activeMaskLayerId === layer.id) return 'Exit mask editing first';
+  if (!layerBuffers.get(layer.id)) return 'Selected layer has no pixel data';
+  return null;
+}
+
+/**
+ * Copies the selected pixels of the active layer into a new layer named
+ * "Separated Selection", placed directly above it. Pixels keep their original
+ * texel positions; everything outside the selection is transparent. The source
+ * layer is left unchanged. Recorded as one undoable layer-add step.
+ */
+export function separateSelectionToNewLayer(): boolean {
+  const blockReason = getSeparateSelectionBlockReason();
+  if (blockReason) {
+    useEditorStore.getState().showToast(blockReason);
+    return false;
+  }
+  const toolState = useToolStore.getState();
+  const skin = useSkinStore.getState();
+  const sourceBuf = layerBuffers.get(skin.selectedLayerId);
+  if (!sourceBuf) return false;
+
+  const pixels = extractSelectionToBuffer(skin.format, sourceBuf, toolState.selection);
+  if (!pixels) {
+    useEditorStore.getState().showToast('Selection contains no pixels');
+    return false;
+  }
+
+  const result = skin.separateSelectionToNewLayer(skin.selectedLayerId, pixels);
+  if (!result.ok) {
+    useEditorStore.getState().showToast(result.reason ?? 'Could not separate selection');
+    return false;
+  }
+  useEditorStore.getState().showToast('Separated selection to a new layer');
   return true;
 }
