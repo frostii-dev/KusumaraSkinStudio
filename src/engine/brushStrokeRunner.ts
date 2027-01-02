@@ -1,3 +1,4 @@
+import { isCheckerPattern } from './checkerPatterns';
 import type {
   CloneSourcePoint,
   FaceId,
@@ -291,8 +292,10 @@ export class BrushStrokeSession {
         }
         if (filtered.length === 0) return false;
 
+        // Checkerboard presets use the fixed brush rotation only: surface orientation would
+        // change the absolute phase mid-stroke on 3D surfaces.
         const rotDeg =
-          orientation.mode === 'fixed'
+          isCheckerPattern(this.settings.texturePattern) || orientation.mode === 'fixed'
             ? this.settings.brushRotation
             : (orientation.angleDeg + this.settings.brushRotation) % 360;
 

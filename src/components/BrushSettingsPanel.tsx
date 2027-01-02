@@ -49,6 +49,12 @@ import type {
   WorkspacePaneId,
 } from '../types/skin';
 import { cn } from '../lib/utils';
+import {
+  CHECKER_PRESET_IDS,
+  CHECKER_PRESETS,
+  isCheckerPattern,
+  type CheckerPatternId,
+} from '../engine/checkerPatterns';
 
 const BLEND_MODES: Array<{ id: BlendBrushMode; label: string }> = [
   { id: 'normal', label: 'Normal' },
@@ -360,6 +366,10 @@ export const BrushSettingsPanel: React.FC<{
   const texturePreviewGrid = useMemo(() => {
     if (settings.texturePattern === 'custom') {
       return { size: 5, weights: settings.textureCustomMatrix };
+    }
+    if (isCheckerPattern(settings.texturePattern)) {
+      const preset = CHECKER_PRESETS[settings.texturePattern];
+      return { size: preset.size, weights: Array.from(preset.tile) };
     }
     return BUILTIN_TEXTURE_PATTERNS[settings.texturePattern];
   }, [settings.texturePattern, settings.textureCustomMatrix]);
@@ -693,6 +703,48 @@ export const BrushSettingsPanel: React.FC<{
         <div className="space-y-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 space-y-1.5">
+              <span className="block text-[11px] text-[#8f98a6]">Checkerboard</span>
+              <div className="grid grid-cols-3 gap-1" role="group" aria-label="Checkerboard presets">
+                {CHECKER_PRESET_IDS.map((id: CheckerPatternId) => {
+                  const preset = CHECKER_PRESETS[id];
+                  const selected = settings.texturePattern === id;
+                  const cell = 32 / preset.size;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`${preset.label} pattern`}
+                      title={`${preset.label}: ${preset.size}×${preset.size} pixel tile`}
+                      onClick={() => setTexturePattern(id)}
+                      className={cn(
+                        'flex flex-col items-center gap-1 rounded-none border p-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                        selected
+                          ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                          : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] font-medium hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="grid border border-[#2b303a] bg-[#0f1216]"
+                        style={{
+                          gridTemplateColumns: `repeat(${preset.size}, ${cell}px)`,
+                          width: 32,
+                          height: 32,
+                        }}
+                      >
+                        {Array.from(preset.tile).map((w, i) => (
+                          <span
+                            key={i}
+                            style={{ backgroundColor: w ? (selected ? '#a3e635' : '#64748b') : 'transparent' }}
+                          />
+                        ))}
+                      </span>
+                      <span>{preset.size}×{preset.size}</span>
+                    </button>
+                  );
+                })}
+              </div>
               <span className="block text-[11px] text-[#8f98a6]">Pattern Motif</span>
               <div className="grid grid-cols-2 gap-1" role="group" aria-label="Pattern motif">
                 {TEXTURE_PATTERNS.map((t) => (
@@ -840,6 +892,7 @@ export const BrushSettingsPanel: React.FC<{
             )}
           </div>
 
+          {!isCheckerPattern(settings.texturePattern) && (
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-[#8f98a6]">Pattern Scale</span>
@@ -856,6 +909,7 @@ export const BrushSettingsPanel: React.FC<{
               onValueChange={([v]) => setTextureScale(v)}
             />
           </div>
+          )}
 
           {settings.texturePattern === 'custom' && !settings.textureCustomStamp && (
             <div className="space-y-1">

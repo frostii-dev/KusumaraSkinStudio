@@ -1,3 +1,10 @@
+import {
+  CHECKER_PRESETS,
+  isCheckerPattern,
+  type CheckerPatternId,
+  quarterTurnsFromDegrees,
+  sampleCheckerWeight,
+} from './checkerPatterns';
 import type {
   BlendBrushMode,
   CloneSourcePoint,
@@ -604,7 +611,11 @@ export interface TexturePatternDef {
   weights: number[]; // 0 = transparent, 0..1 = alpha weight
 }
 
-export const BUILTIN_TEXTURE_PATTERNS: Record<Exclude<TexturePatternId, 'custom'>, TexturePatternDef> = {
+// Checkerboard presets are generated from checkerPatterns.ts, not stored here.
+export const BUILTIN_TEXTURE_PATTERNS: Record<
+  Exclude<TexturePatternId, 'custom' | CheckerPatternId>,
+  TexturePatternDef
+> = {
   stripes: {
     size: 4,
     weights: [
@@ -701,6 +712,9 @@ export function sampleTexturePatternWeight(
   flipV = false,
 ): number {
   const s = Math.max(1, Math.min(3, Math.round(scale)));
+  if (isCheckerPattern(pattern)) {
+    return sampleCheckerWeight(dx, dy, CHECKER_PRESETS[pattern], flipH, flipV, quarterTurnsFromDegrees(rotationDeg));
+  }
   const { rx, ry } = inverseRotatePoint(dx, dy, rotationDeg);
   const fx = flipH ? -rx : rx;
   const fy = flipV ? -ry : ry;
@@ -767,6 +781,32 @@ export function applyTextureBrush(
   const s = Math.max(1, Math.min(3, Math.round(scale)));
 
   for (const center of centers) {
+    if (isCheckerPattern(pattern)) {
+      // Absolute-anchored checkerboard: same output for any stroke, 2D or 3D input.
+      const preset = CHECKER_PRESETS[pattern];
+      const turns = quarterTurnsFromDegrees(rotationDeg);
+      const checkOffsets = expandBrushFootprint(0, 0, brushSize);
+      for (const off of checkOffsets) {
+        const px = center.x + off.x;
+        const py = center.y + off.y;
+        if (sampleCheckerWeight(px, py, preset, flipH, flipV, turns) === 0) continue;
+        const targets = expandWithSymmetry(px, py, 1, ctx, clipRect);
+        for (const pt of targets) {
+          const idx = pt.y * SKIN_WIDTH + pt.x;
+          if (seen.has(idx)) continue;
+          seen.add(idx);
+          const cur = readPixel(ctx.buffer, pt.x, pt.y);
+          const effOp = Math.max(0.02, Math.min(1, opacity));
+          const next =
+            effOp >= 0.999 && fgColor.a === 255 ? fgColor : blendSourceOver(cur, fgColor, effOp);
+          if (recordPixelWrite(ctx, idx, next, changeMap)) {
+            mutated = true;
+          }
+        }
+      }
+      continue;
+    }
+
     if (pattern === 'custom' && customStamp && customStamp.width > 0 && customStamp.height > 0) {
       const spanW = customStamp.width * s;
       const spanH = customStamp.height * s;

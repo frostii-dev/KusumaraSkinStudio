@@ -70,6 +70,9 @@ export type DitherPatternId = 'checkerboard' | 'density25' | 'density50' | 'dens
 export type TexturePatternId =
   | 'stripes'
   | 'checkerboard'
+  | 'checker-2'
+  | 'checker-4'
+  | 'checker-8'
   | 'dots'
   | 'crosses'
   | 'diamond'

@@ -682,3 +682,27 @@ Layout decisions read shared media queries from `src/lib/responsive.ts`; don't h
 - **Stacked** (`STACKED_QUERY`): `max-width: 1023.98px`. Tablets and narrow laptops stack the 3D and 2D panes vertically with the resizable divider.
 - **Docked Layers panel** (`DOCKED_LAYERS_QUERY`): open by default only when the viewport is not phone-sized, so the panel doesn't cover the editor on first load.
 - Verified on production build at 1440×900, 1280×720, 1024×768, 820×1180, 844×390, and 390×844 for horizontal overflow and off-screen controls (none found). The console was clean.
+
+## Checkerboard Pattern Presets (`src/engine/checkerPatterns.ts`, `src/engine/advancedBrushes.ts`, `src/engine/brushStrokeRunner.ts`, `src/components/BrushSettingsPanel.tsx`)
+
+The Pattern Stamp brush has a Checkerboard group with three presets. Each preset is an N×N texel tile made of N/2-pixel cells:
+
+- `checker-2` (Checker 2×2): 1-pixel checks.
+- `checker-4` (Checker 4×4): 2-pixel cells.
+- `checker-8` (Checker 8×8): 4-pixel cells.
+
+**Selection:** click a preset in the Checkerboard group of the Pattern Stamp settings. The selected preset is highlighted in lime, and the thumbnail and the right-hand preview show the real tile. Pattern Scale is hidden for these presets because their size is fixed.
+
+**Painting:**
+
+- The phase is anchored to absolute atlas texels, not to the brush centre. A stroke keeps one continuous checkerboard across pointer samples and across strokes, and it never restarts at the cursor.
+- The brush footprint (brush size) is filled using the tile. Transparent cells (tile value 0) are skipped, so existing pixels are kept. Opaque colour is written exactly when opacity is 100%.
+- Flip H and Flip V transform the tile (and invert the 2×2 phase). Brush rotation is snapped to 90° steps, so output stays pixel-perfect.
+- Surface orientation in 3D is ignored for these presets. Orientation changes mid-stroke would shift the phase, so the fixed brush rotation is used.
+- Writes go through the same paint gate as other brushes (`expandWithSymmetry` / `recordPixelWrite`). This enforces texture bounds for 64×64 and 64×32, the active selection, layer masks, visibility, and body-part restrictions. A stroke is one undo step.
+
+**Shared 2D/3D path:** both viewports use `BrushStrokeSession` and `applyTextureBrush`, so the preset tiles and painting logic are identical.
+
+**Tests:** `checkerPatterns.test.ts` (tile arrangement, absolute phase, flips, rotation, snapping) and `checkerPatterns.paint.test.ts` (painted texels match the tile at all three sizes, continuity across samples and strokes, texture boundaries, selection, body-part restriction, undo/redo, and transparent cells preserved).
+
+**Not yet verified:** UV seam behaviour for strokes that cross face boundaries in 3D was not tested separately. It relies on the existing interpolation and paint gate.
