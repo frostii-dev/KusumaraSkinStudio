@@ -220,7 +220,7 @@ Uses discriminated command entries to avoid cloning full stacks on every brush s
 This section documents the top toolbar redesign, deterministic tooltip controller, and pointer-driven layer drag-and-drop & trash bin workflow.
 
 ### 1. Top Toolbar Architecture (`src/components/Toolbar.tsx`)
-The main header removes horizontal scrolling (`overflow-x-auto`) so menus and tooltips never clip and organizes controls into clear creative-app groups:
+At `lg` and wider the main header has no horizontal scrolling, so menus and tooltips never clip. Below `lg` it scrolls sideways inside its own bar (see **Responsive Workspace Layout** below). Controls are organized into clear creative-app groups:
 - **Application & Document**: Kusumara Skin Studio mark, editable/visible current project name, and a lime-green unsaved-change indicator dot.
 - **File Menu & Responsive Quick Actions**: A `File` popover menu provides the complete command set at every width (`New Project…`, `Open Project (.kssp)…`, `Save Project (.kssp)`, `Save Project As…`, `Import Skin / Layer`, `Export Minecraft PNG`). Quick-access `Save` (`md:inline-flex`) and `Import` (`lg:inline-flex`) buttons collapse gracefully on narrower desktop widths without overlapping or hiding features.
 - **Editing Actions**: `Undo` (dynamically reflecting the last history action label), `Redo`, and a contextual `Clear Selection` control shown only when a selection is active.
@@ -459,3 +459,67 @@ To cover distinct Minecraft skin detailing workflows without duplicating existin
 
 4. **Tests**:
    - `src/engine/capeSystem.test.ts` — verifies all 60 catalog entries and `64×32` PNG files on disk, search/category filtering, PNG/dimension/skin rejection validation, `1×`/`2×` front-face crop extraction, cape UV & leg/torso clearance kinematics across poses/animations, `CapeTextureCache` LRU & disposal, 3D context menu integration, and 100% isolation from `useSkinStore` and exported composites.
+
+---
+
+## Resizable Split-Pane Workspace & Responsive Layout (`src/components/WorkspaceSplitPane.tsx`, `src/App.tsx`)
+
+### 1. Architecture & Dependency
+- **Library**: `react-resizable-panels` **^4.28.3** (`package.json`, `bun.lock`). Use the **v4** API: `Group` (with `orientation`), `Panel`, `Separator`, and `useGroupRef`. v3 names (`PanelGroup`, `PanelResizeHandle`, `direction`) do not exist in this version.
+- **Component tree** (`App.tsx` → `main` → `WorkspaceSplitPane`):
+  - `WorkspaceSplitPane` receives `layout` (`'split' | '3d' | '2d'`) from `useEditorStore` and renders `viewport={<SkinViewport />}` and `texture={<TextureEditor />}` as slots. `App.tsx` no longer wraps the two panes itself.
+  - Desktop/tablet: `<Group id="workspace-split">` containing `<Panel id="workspace-viewport-pane">`, `<Separator aria-label="Resize panes">`, and `<Panel id="workspace-texture-pane">`.
+  - Phone (split only): a plain flex column, **not** a `Group` (see §3).
+- **Single-pane layouts** (`3d` / `2d`) render one `Panel` with `minSize: 0` and `maxSize: '100%'` so it fills the group. Toggling layouts remounts the panel; that is accepted.
+- **Pane sizes are not duplicated** in React state. The library owns them. Do not add a mirrored `useState` for pane widths.
+
+### 2. Panel Constraints & Defaults
+- Constants at the top of `WorkspaceSplitPane.tsx`: `PANE_DEFAULT_SIZE = '50%'`, `PANE_MIN_SIZE = '30%'`, `PANE_MAX_SIZE = '70%'`. In split layout both panels receive these. Because the two panels fill the group, 30–70% on one pane is also the limit on the other.
+- String percentages (`'30%'`) are required; bare numbers would be pixels in v4.
+- The `Separator` is 2px wide, so panel percentages sum to about 99.8% (not 100%). This is expected, not a bug.
+- Constraints are recomputed by the library on window resize. Verified at 1100, 1440, and 1920px. Do not add manual resize listeners.
+- **Pitfall – imperative `setLayout` before both panels mount**: calling `groupRef.current.setLayout(...)` while only one panel is registered throws `Invalid 1 panel layout`, which crashes the app through `ErrorBoundary`. Do not restore saved split ratios on layout toggles without first checking that both panels are registered. Currently the split resets to 50/50 on return, which is intentional.
+
+### 3. Responsive Breakpoints & Layout Behaviour
+Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchMedia`), matching Tailwind's `md`/`lg` boundaries:
+
+| Width | Split layout | Layers panel | Toolbar header |
+| --- | --- | --- | --- |
+| `< 768px` (phone, `PHONE_QUERY`) | One pane at a time, switched with **3D Viewer / 2D Texture** tabs in a bottom `role="tablist"` nav | Overlay drawer (`max-md:absolute`), starts **closed** | Scrolls sideways inside its own bar |
+| `768–1023px` (tablet, `STACKED_QUERY`) | Panes **stacked vertically**, horizontal divider | Docked (288px) | No horizontal scroll |
+| `≥ 1024px` (desktop) | Panes **side by side**, vertical divider | Docked (288px) | No horizontal scroll |
+
+- **Phone mode is not a `Group`.** Both panes stay **mounted**; the inactive one gets `hidden` (the `display` class is applied to a plain `div`, not to a library `Panel`). This keeps the WebGL canvas and editor state alive across tab switches. Verified: the 3D canvas survived 2D→3D switching.
+- **Pitfall**: never add `hidden`/`display:none` to a library `Panel`. The library sets inline `display: flex`, which overrides class-based hiding and breaks its size accounting.
+- `editorStore.ts` sets the initial `showLayerPanel` from `matchMedia('(min-width: 768px)')`, so the Layers panel starts closed on phones. Toggle state is not persisted.
+- `index.html` uses `viewport-fit=cover`. The phone tab bar uses `pb-[max(0.375rem,env(safe-area-inset-bottom))]` to respect notches and home indicators.
+- `index.css` sets `html { touch-action: manipulation }` (no double-tap zoom) and `body { overscroll-behavior: none }`. Pinch-zoom is intentionally **not** disabled, for accessibility. Canvases keep their own `touch-none`.
+- **Phone interaction**: the 2D editor and 3D viewer keep their existing pointer handling. The tab bar's buttons are `min-h-11` (44px).
+
+### 4. Resize Handle (Divider) Implementation
+- **Visible line**: the `Separator` itself is the 2px line, `bg-[#2b303a]` (horizontal: `h-full w-0.5 cursor-col-resize`; vertical: `h-0.5 w-full cursor-row-resize`).
+- **Grab area**: a transparent `::before` overlay, `-inset-x-[5px]` (horizontal) or `-inset-y-[5px]` (vertical), giving a **12px** hit target without taking layout space. The overlay extends 5px into each pane, which is acceptable because toolbar controls have 10px padding.
+- **Grip**: `::after`, `h-12 w-[3px]` centred on the line (`h-[3px] w-12` when vertical), colour `#3a414e`.
+- **States** via `data-separator` (set by the library, not by React): `hover` → line `#3e4654`, grip `#5b6577`; `focus` (keyboard) → line `#84cc16/70`, grip `#a3e635`; `active` (dragging) → line `#84cc16`, grip `#a3e635`. Transitions are `150ms`; no glow or animation.
+- The separator has `touch-none select-none` and `focus-visible:outline-none`. Keyboard resizing comes from the library's `role="separator"` behaviour.
+- **Pitfall**: do not reintroduce a wide separator element. A 12px layout-width gap leaves visible background between the toolbars (this was fixed once already, see §5).
+
+### 5. Toolbar Alignment & Shared Styling
+- Both pane top toolbars (`SkinViewport.tsx` ~line 1150 and `TextureEditor.tsx` ~line 2200) use the **same** classes: `min-h-[5.6rem] shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1`. Keep them identical when editing either one.
+- They meet the divider edge-to-edge with no gap. Verified at 1100, 1440, and 1920px: header right edge = separator left edge, and header left edge = separator right edge.
+- **Height**: both measure `89.6px` when content wraps to two rows (1440px and 1920px). At narrow widths (e.g. 1100px) the 3D toolbar can wrap a third row and be about 3px taller. This is a known trade-off: a fixed height would clip wrapped content.
+- The 3D toolbar's first tool group is `flex min-w-0 flex-wrap` (not `shrink-0`). Without this, the group overflowed and was clipped in narrow panes.
+- **Toolbar header overflow**: `Toolbar.tsx` uses `overflow-x-auto` below `lg` (hidden scrollbar) and `lg:overflow-visible` on desktop. Do not apply `overflow-x-auto` to the desktop header, because it would clip menus.
+- **Pane borders**: `TextureEditor`'s root no longer has its own border; the divider is the only boundary. Do not re-add `border-l`/`border-t` to pane roots (this caused the original double-border artifact).
+- **Layer panel on phones**: `LayerPanel.tsx` root adds `max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-[min(18rem,88vw)] max-md:shadow-2xl`. Desktop classes are unchanged.
+
+### 6. Development Guidelines & Pitfalls
+- **Do not** use `groupRef.setLayout` or persisted layouts without checking panel registration (see §2).
+- **Do not** put `hidden` on a library `Panel` (see §3).
+- **Do not** use bare numbers for `minSize`/`maxSize` (pixels in v4).
+- **Do not** wrap both panes in another flex container with `lg:flex-row`; the `Group` owns the flex direction through `orientation`.
+- The `Group` is `flex min-h-0 min-w-0 flex-1 overflow-hidden` and each `Panel` sets `overflow: hidden` inline, so pane content cannot spill into the opposite pane. Keep both.
+- **Canvas sizing**: `SkinRenderer` observes its container with `ResizeObserver`, so the 3D view adapts to panel resizes. `TextureEditor` measures its container only on explicit fit (`fit2dSeq`); re-fit after large layout changes if the 2D view looks wrong.
+- **Vite dev server**: `vite.config.ts` sets `server.allowedHosts: ['.e2b.app']` so the sandbox live-preview host isn't rejected with HTTP 403. Leave this in place; remove it only if the preview host changes.
+- **Verification**: there is no automated layout test. Layout was verified in headless Chromium with Playwright at 390, 820, 1100, 1440, and 1920px, checking pane percentages after drags, horizontal overflow (`document.documentElement.scrollWidth === innerWidth`), tab switching, canvas survival, and toolbar edge alignment. Run `npx tsc --noEmit`, `npx vite build`, and `npx --yes tsx --test src/engine/*.test.ts` after layout changes.
+- **Known gaps** (not yet implemented): toolbar icon buttons remain 24px (below the 44px touch guideline); on phones the top toolbar's right-hand controls (Split/3D/2D, Layers, Export) need a sideways scroll to reach; dialogs, popovers, and context menus have not been audited at phone width; the split ratio is not restored after a single-pane layout.

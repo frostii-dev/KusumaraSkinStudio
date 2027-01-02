@@ -144,7 +144,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     <header
       data-testid="top-toolbar"
       onContextMenu={handleToolbarContextMenu}
-      className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[#2b303a] bg-[#16191e] px-2.5 lg:px-3"
+      className="relative flex h-11 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[#2b303a] bg-[#16191e] px-2.5 [scrollbar-width:none] lg:px-3 lg:overflow-visible [&::-webkit-scrollbar]:hidden"
     >
       <input
         ref={projectFileInputRef}

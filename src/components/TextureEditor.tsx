@@ -2191,13 +2191,13 @@ export const TextureEditor: React.FC = () => {
       data-pane="2d"
       data-pane-active={activePane === '2d'}
       onPointerDown={() => setActivePane('2d')}
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#14171c] border-t lg:border-t-0 lg:border-l border-[#2b303a]"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#14171c]"
     >
       {/* Dedicated 2D Texture Tools Bar */}
       <div
         data-toolbar="2d"
         onContextMenu={handle2dToolbarContextMenu}
-        className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2 py-1"
+        className="flex min-h-[5.6rem] shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         <div className="flex flex-wrap items-center gap-1">
           {TOOLS_2D_GROUPS.map((group, gIdx) => (

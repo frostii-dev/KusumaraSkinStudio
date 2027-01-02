@@ -3,6 +3,7 @@ import { Toolbar } from './components/Toolbar';
 import { SkinViewport } from './components/SkinViewport';
 import { TextureEditor } from './components/TextureEditor';
 import { LayerPanel } from './components/LayerPanel';
+import { WorkspaceSplitPane } from './components/WorkspaceSplitPane';
 import { NewSkinDialog } from './components/NewSkinDialog';
 import { ImportSkinDialog } from './components/ImportSkinDialog';
 import { ExportDialog } from './components/ExportDialog';
@@ -357,28 +358,11 @@ export default function App() {
 
         {/* Dual Contextual Workspace + Docked Photoshop-Style Layer Panel */}
         <main className="relative flex min-h-0 flex-1 flex-row overflow-hidden">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row overflow-hidden">
-            {(layout === 'split' || layout === '3d') && (
-              <div
-                className={cn(
-                  'relative flex min-h-0 min-w-0 flex-1',
-                  layout === 'split' && 'min-h-[45%] lg:min-h-0 lg:flex-1',
-                )}
-              >
-                <SkinViewport />
-              </div>
-            )}
-            {(layout === 'split' || layout === '2d') && (
-              <div
-                className={cn(
-                  'relative flex min-h-0 min-w-0 flex-1',
-                  layout === 'split' && 'min-h-[45%] lg:min-h-0 lg:flex-1',
-                )}
-              >
-                <TextureEditor />
-              </div>
-            )}
-          </div>
+          <WorkspaceSplitPane
+            layout={layout}
+            viewport={<SkinViewport />}
+            texture={<TextureEditor />}
+          />
 
           {showLayerPanel && <LayerPanel onImportAsLayer={triggerImport} />}
 

@@ -157,7 +157,8 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   capeAnimated: false,
   showCapeGallery: false,
 
-  showLayerPanel: true,
+  // Docked on desktop; starts closed on phone-sized screens so it doesn't cover the workspace.
+  showLayerPanel: typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches,
   showNewSkinDialog: false,
   showImportDialog: false,
   showExportDialog: false,
