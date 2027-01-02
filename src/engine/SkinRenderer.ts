@@ -18,6 +18,7 @@ import type {
   ViewportInteractionMode,
   ViewportSettings,
 } from '../types/skin';
+import type { Grid3dAppearance } from './viewportAppearance';
 import {
   computeTransitionBlendAlpha,
   sampleAnimationRig,
@@ -242,6 +243,10 @@ const PIXEL_GRID_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uMap;
   uniform float uOpacity;
   uniform float uRespectAlpha;
+  uniform float uThickness;
+  uniform float uUseColor;
+  uniform vec3 uColor;
+  uniform float uAutoFade;
 
   in vec2 vUv;
   in vec2 vPixelUv;
@@ -255,23 +260,33 @@ const PIXEL_GRID_FRAGMENT_SHADER = /* glsl */ `
 
     vec2 fw = max(fwidth(vPixelUv), vec2(1e-4));
     vec2 dist = abs(fract(vPixelUv - 0.5) - 0.5) / fw;
-    float nearest = min(dist.x, dist.y);
+    float nearest = min(dist.x, dist.y) / uThickness;
     float line = 1.0 - smoothstep(0.0, 1.15, nearest);
 
-    if (line < 0.02) {
+    // Far-away views: texels shrink below ~2 screen pixels, so fade the grid to avoid moire
+    float fade = 1.0;
+    if (uAutoFade > 0.5) {
+      float texelPx = min(1.0 / fw.x, 1.0 / fw.y);
+      fade = smoothstep(1.0, 2.5, texelPx);
+    }
+
+    float alpha = line * uOpacity * fade;
+    if (alpha < 0.02) {
       discard;
     }
 
-    // Adaptive ink: dark grid on bright texels, light grid on dark texels, neutral slate on transparent base
+    // Adaptive ink by default: dark grid on bright texels, light grid on dark texels, neutral slate on transparent base
     vec3 lineColor;
-    if (texel.a < 0.05) {
+    if (uUseColor > 0.5) {
+      lineColor = uColor;
+    } else if (texel.a < 0.05) {
       lineColor = vec3(0.45, 0.52, 0.62);
     } else {
       float lum = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
       lineColor = lum > 0.24 ? vec3(0.06, 0.08, 0.11) : vec3(0.95, 0.97, 1.0);
     }
 
-    fragColor = vec4(lineColor, line * uOpacity);
+    fragColor = vec4(lineColor, alpha);
   }
 `;
 
@@ -288,6 +303,10 @@ function createPixelGridMaterial(
       uMap: { value: map },
       uOpacity: { value: opacity },
       uRespectAlpha: { value: respectAlpha ? 1.0 : 0.0 },
+      uThickness: { value: 1 },
+      uUseColor: { value: 0 },
+      uColor: { value: new THREE.Color(1, 1, 1) },
+      uAutoFade: { value: 0 },
     },
     transparent: true,
     depthTest: true,
@@ -1315,6 +1334,20 @@ export class SkinRenderer {
     this.customBackgroundColor.set(hex);
     this.scene.background = this.customBackgroundColor;
     this.renderer.setClearColor(this.customBackgroundColor, 1);
+    this.requestRender();
+  }
+
+  /**
+   * Applies 3D pixel-grid appearance (colour, thickness, distance fade) through shader uniforms.
+   * Only uniforms change: no mesh, geometry, or texture is rebuilt.
+   */
+  public setGrid3dAppearance(grid: Grid3dAppearance): void {
+    for (const mat of [this.baseGridMaterial, this.outerGridMaterial]) {
+      mat.uniforms.uThickness.value = grid.thickness;
+      mat.uniforms.uAutoFade.value = grid.autoFade ? 1 : 0;
+      mat.uniforms.uUseColor.value = grid.color ? 1 : 0;
+      if (grid.color) (mat.uniforms.uColor.value as THREE.Color).set(grid.color);
+    }
     this.requestRender();
   }
 

@@ -661,3 +661,15 @@ All three operations change alpha only. RGB is stored exactly as before, and dim
 - **Browser check**: `/tmp/pw/alpha-ui.mjs` opened the dialog from the layer menu and confirmed the three operations, the warning, and the scope controls. No console messages.
 - **Not verified**: applying the operations in the browser and checking the result pixels; Remove Translucency on a layer with real translucent pixels.
 
+
+## Viewport Appearance: 2D and 3D (`src/engine/viewportAppearance.ts`, `src/engine/viewportPreferences.ts`, `src/engine/preferenceStorage.ts`, `src/stores/viewportAppearanceStore.ts`, `src/components/ViewportAppearancePanels.tsx`, `src/engine/SkinRenderer.ts`, `src/components/TextureEditor.tsx`)
+
+Display-only settings for the 2D texture editor and the 3D preview. They never change skin pixels, layers, history, or exported files, and they are not stored in project files.
+
+- **2D appearance** (toolbar button next to the 2D grid toggle): solid background presets and a custom colour, transparency checkerboard (on/off, tile size Auto/4/6/8/12/16/24/32 px, light and dark tile colours, contrast), pixel grid colour, opacity, thickness (1–3 px) and auto-zoom visibility, and an optional background grid every 8 texels. The checkerboard is a cached canvas pattern, rebuilt only when its tile size or colours change.
+- **3D grid style** (inside the 3D View popover, under Pixel Grid): adaptive or custom line colour, thickness 0.5–3 px, and optional fade when texels shrink below about 2 screen pixels. These are shader uniforms, so changes do not rebuild meshes or textures.
+- **Reset** buttons restore defaults for each viewport independently. The defaults reproduce the previous look (checker `#232830`/`#1b1f26`, white grid at 6.5%, grid shown from 4x zoom, adaptive 3D ink).
+- **Persistence:** 2D appearance and 3D grid style are saved in localStorage under `kusumara.viewportAppearance.v1`. The 2D grid toggle, 3D background, 3D grid visibility and opacity are saved under `kusumara.viewportPrefs.v1`. Values are clamped on load, and malformed values fall back to defaults.
+- Grid lines are snapped to texel boundaries in device pixels.
+
+Tests: `viewportAppearance.test.ts` (defaults, contrast, checker sizing, grid visibility, normalization) and `viewportAppearanceStore.test.ts` (2D and 3D state stay independent, each reset is scoped). Browser-checked on the production build (port 4173): 2D popover changes and persistence, reset, 3D grid style section, and no console warnings.

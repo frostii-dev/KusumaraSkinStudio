@@ -14,6 +14,7 @@ import type {
   LightingPreset,
 } from '../types/skin';
 import { cn } from '../lib/utils';
+import { Grid3dSettings } from './ViewportAppearancePanels';
 
 const LIGHTING_MODES: Array<{ id: LightingPreset; label: string; title: string }> = [
   {
@@ -194,6 +195,7 @@ export const ViewSettingsPanel: React.FC = () => {
             />
           </div>
         )}
+        <Grid3dSettings gridOn={viewport.showPixelGrid3d} />
       </div>
 
       {/* Background */}

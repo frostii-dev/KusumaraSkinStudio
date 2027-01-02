@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import {
+  loadViewportPreferences,
+  saveViewportPreferences,
+  type StoredViewportPrefs,
+} from '../engine/viewportPreferences';
 import type {
   AnimationMode,
   BackgroundPreset,
@@ -140,6 +145,8 @@ interface EditorStoreState {
   clearToast: () => void;
 }
 
+const storedViewportPrefs: StoredViewportPrefs = loadViewportPreferences();
+
 let toastTimer: number | null = null;
 let nextToastId = 1;
 
@@ -150,13 +157,13 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   zoom2d: 7,
   mode2d: 'tool',
   fit2dSeq: 0,
-  showPixelGrid2d: true,
+  showPixelGrid2d: storedViewportPrefs.showPixelGrid2d ?? true,
   showRegionOutlines2d: true,
   showRegionLabels2d: false,
   activeBodyPart: null,
 
   lighting: { ...DEFAULT_LIGHTING_SETTINGS },
-  viewport: { ...DEFAULT_VIEWPORT_SETTINGS },
+  viewport: { ...DEFAULT_VIEWPORT_SETTINGS, ...storedViewportPrefs.viewport },
   partLayerVisibility: createDefaultPartLayerVisibility(),
   cameraRequest: { preset: 'default', seq: 0 },
   zoom3dRequest: { factor: 1, seq: 0 },
@@ -367,3 +374,19 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
   clearToast: () => set({ toast: null }),
 }));
+
+// Remember the viewport preferences that are not part of any project. Saves only when one of
+// the remembered fields changes, so unrelated edits do not touch storage.
+useEditorStore.subscribe((state, prev) => {
+  if (state.viewport === prev.viewport && state.showPixelGrid2d === prev.showPixelGrid2d) return;
+  const v = state.viewport;
+  saveViewportPreferences({
+    showPixelGrid2d: state.showPixelGrid2d,
+    viewport: {
+      backgroundPreset: v.backgroundPreset,
+      customBackground: v.customBackground,
+      showPixelGrid3d: v.showPixelGrid3d,
+      pixelGridOpacity3d: v.pixelGridOpacity3d,
+    },
+  });
+});

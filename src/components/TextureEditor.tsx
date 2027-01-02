@@ -117,6 +117,15 @@ import {
   buildToolButtonContextMenu,
 } from '../engine/contextMenuBuilders';
 import { isRightDragExceeded } from '../engine/contextMenuRegistry';
+import {
+  BACKGROUND_GRID_STEP_TEXELS,
+  applyCheckerContrast,
+  checkerTilePixels,
+  grid2dRenderStyle,
+  withAlpha,
+} from '../engine/viewportAppearance';
+import { useViewportAppearanceStore } from '../stores/viewportAppearanceStore';
+import { Appearance2dPopover } from './ViewportAppearancePanels';
 import { openContextMenuFromEvent, useContextMenuStore } from '../stores/contextMenuStore';
 import {
   hoverSyncBus,
@@ -218,6 +227,39 @@ function getTool2DIcon(key: string): React.ReactNode {
 // A typical mouse notch is ~100px (Chrome) or 3 lines (Firefox, ~48px).
 const WHEEL_ZOOM_STEP_PX = 40;
 
+/**
+ * Checkerboard pattern cache. The pattern is rebuilt only when tile size or colours change,
+ * not on every redraw. Pattern colours are visual only; skin pixels are never touched.
+ */
+let checkerPatternCache: { key: string; ctx: CanvasRenderingContext2D; pattern: CanvasPattern } | null =
+  null;
+
+function getCheckerPattern(
+  ctx: CanvasRenderingContext2D,
+  tile: number,
+  light: string,
+  dark: string,
+): CanvasPattern | null {
+  const key = `${tile}|${light}|${dark}`;
+  if (checkerPatternCache && checkerPatternCache.key === key && checkerPatternCache.ctx === ctx) {
+    return checkerPatternCache.pattern;
+  }
+  const tileCanvas = document.createElement('canvas');
+  tileCanvas.width = tile * 2;
+  tileCanvas.height = tile * 2;
+  const tctx = tileCanvas.getContext('2d');
+  if (!tctx) return null;
+  tctx.fillStyle = dark;
+  tctx.fillRect(0, 0, tile * 2, tile * 2);
+  tctx.fillStyle = light;
+  tctx.fillRect(0, 0, tile, tile);
+  tctx.fillRect(tile, tile, tile, tile);
+  const pattern = ctx.createPattern(tileCanvas, 'repeat');
+  if (!pattern) return null;
+  checkerPatternCache = { key, ctx, pattern };
+  return pattern;
+}
+
 export const TextureEditor: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -312,6 +354,7 @@ export const TextureEditor: React.FC = () => {
   const mode2d = useEditorStore((s) => s.mode2d);
   const fit2dSeq = useEditorStore((s) => s.fit2dSeq);
   const showPixelGrid = useEditorStore((s) => s.showPixelGrid2d);
+  const appearance2d = useViewportAppearanceStore((s) => s.appearance2d);
   const showRegionOutlines = useEditorStore((s) => s.showRegionOutlines2d);
   const showRegionLabels = useEditorStore((s) => s.showRegionLabels2d);
   const activeBodyPart = useEditorStore((s) => s.activeBodyPart);
@@ -470,17 +513,22 @@ export const TextureEditor: React.FC = () => {
     const scale = zoom * safeDpr;
     const activeRects = getSkinUVRects(model, format, activeUvRegion);
 
-    // 1px screen-space pixel grid (only when zoomed in enough to read individual texels)
-    if (showPixelGrid && zoom >= 4) {
+    // Pixel grid on exact texel boundaries. Visibility and strength follow the zoom level.
+    const gridStyle = grid2dRenderStyle(zoom, appearance2d.grid);
+    if (showPixelGrid && gridStyle.visible) {
+      const t = Math.max(1, Math.round(appearance2d.grid.thickness * safeDpr));
       octx.save();
-      octx.fillStyle = 'rgba(255, 255, 255, 0.065)';
+      octx.fillStyle = withAlpha(
+        appearance2d.grid.color,
+        appearance2d.grid.opacity * gridStyle.alphaScale,
+      );
       for (let x = 0; x <= w; x++) {
-        const gx = Math.max(0, Math.min(backingW - 1, Math.round(x * scale)));
-        octx.fillRect(gx, 0, 1, backingH);
+        const gx = Math.max(0, Math.min(backingW - t, Math.round(x * scale)));
+        octx.fillRect(gx, 0, t, backingH);
       }
       for (let y = 0; y <= h; y++) {
-        const gy = Math.max(0, Math.min(backingH - 1, Math.round(y * scale)));
-        octx.fillRect(0, gy, backingW, 1);
+        const gy = Math.max(0, Math.min(backingH - t, Math.round(y * scale)));
+        octx.fillRect(0, gy, backingW, t);
       }
       octx.restore();
     }
@@ -869,6 +917,7 @@ export const TextureEditor: React.FC = () => {
     cloneSource,
     clonePickingPane,
     syncCoordReadout,
+    appearance2d,
   ]);
 
   const drawBaseCanvas = useCallback(() => {
@@ -891,13 +940,31 @@ export const TextureEditor: React.FC = () => {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Checkerboard background for true pixel transparency visualization
-    const tile = Math.max(4, Math.floor(zoom / 2));
-    for (let y = 0; y < canvas.height; y += tile) {
-      for (let x = 0; x < canvas.width; x += tile) {
-        const light = (Math.floor(x / tile) + Math.floor(y / tile)) % 2 === 0;
-        ctx.fillStyle = light ? '#232830' : '#1b1f26';
-        ctx.fillRect(x, y, tile, tile);
+    // Backdrop behind transparent pixels: checkerboard (cached pattern) or solid colour
+    const ap = appearance2d;
+    if (ap.checker.enabled) {
+      const tile = checkerTilePixels(ap.checker, zoom, dpr);
+      const pattern = getCheckerPattern(
+        ctx,
+        tile,
+        applyCheckerContrast(ap.checker.light, ap.checker.contrast),
+        applyCheckerContrast(ap.checker.dark, ap.checker.contrast),
+      );
+      ctx.fillStyle = pattern ?? ap.background;
+    } else {
+      ctx.fillStyle = ap.background;
+    }
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Optional background grid: faint lines every 8 texels, drawn under the texture
+    if (ap.backgroundGrid) {
+      const step = BACKGROUND_GRID_STEP_TEXELS * zoom * (Number.isFinite(dpr) && dpr > 0 ? dpr : 1);
+      if (step >= 4) {
+        ctx.save();
+        ctx.fillStyle = withAlpha(ap.grid.color, 0.08);
+        for (let x = step; x < canvas.width; x += step) ctx.fillRect(Math.round(x), 0, 1, canvas.height);
+        for (let y = step; y < canvas.height; y += step) ctx.fillRect(0, Math.round(y), canvas.width, 1);
+        ctx.restore();
       }
     }
 
@@ -1048,6 +1115,8 @@ export const TextureEditor: React.FC = () => {
     activeTool2d,
     toolSettings2d,
     mirror,
+    appearance2d,
+    dpr,
   ]);
 
   const drawEditor = useCallback(() => {
@@ -2527,6 +2596,7 @@ export const TextureEditor: React.FC = () => {
             </TooltipTrigger>
             <TooltipContent>Toggle 2D Pixel Grid</TooltipContent>
           </Tooltip>
+          <Appearance2dPopover />
 
           <Tooltip>
             <TooltipTrigger asChild>

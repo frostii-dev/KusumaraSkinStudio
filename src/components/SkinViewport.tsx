@@ -46,6 +46,7 @@ import { colorPreviewBus } from '../engine/colorPreviewBus';
 import { getDrawConstraintMask } from '../engine/drawConstraint';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
+import { useViewportAppearanceStore } from '../stores/viewportAppearanceStore';
 import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/skin';
 import { cn } from '../lib/utils';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
@@ -247,6 +248,7 @@ export const SkinViewport: React.FC = () => {
 
   const activePane = useEditorStore((s) => s.activePane);
   const viewport = useEditorStore((s) => s.viewport);
+  const grid3d = useViewportAppearanceStore((s) => s.grid3d);
   const partLayerVisibility = useEditorStore((s) => s.partLayerVisibility);
   const lighting = useEditorStore((s) => s.lighting);
   const cameraRequest = useEditorStore((s) => s.cameraRequest);
@@ -306,6 +308,7 @@ export const SkinViewport: React.FC = () => {
     );
     renderer.updateLighting(editorState.lighting);
     renderer.updateViewportSettings(editorState.viewport, skinState.activeUvRegion);
+    renderer.setGrid3dAppearance(useViewportAppearanceStore.getState().grid3d);
     renderer.setPartVisibility(editorState.partLayerVisibility);
     renderer.setAnimationState(
       editorState.animationMode,
@@ -390,6 +393,11 @@ export const SkinViewport: React.FC = () => {
       renderer.setOrbitEnabled(true);
     }
   }, [viewport, activeUvRegion]);
+
+  // 3D grid appearance: uniforms only, so it never rebuilds the character or textures
+  useEffect(() => {
+    rendererRef.current?.setGrid3dAppearance(grid3d);
+  }, [grid3d]);
 
   // Transient custom-background drag preview: recolor the scene directly, no store writes
   useEffect(() => {
