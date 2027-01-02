@@ -225,7 +225,7 @@ At `lg` and wider the main header has no horizontal scrolling, so menus and tool
 - **File Menu & Responsive Quick Actions**: A `File` popover menu provides the complete command set at every width (`New Project…`, `Open Project (.kssp)…`, `Save Project (.kssp)`, `Save Project As…`, `Import Skin / Layer`, `Export Minecraft PNG`). Quick-access `Save` (`md:inline-flex`) and `Import` (`lg:inline-flex`) buttons collapse gracefully on narrower desktop widths without overlapping or hiding features.
 - **Editing Actions**: `Undo` (dynamically reflecting the last history action label), `Redo`, and a contextual `Clear Selection` control shown only when a selection is active.
 - **Workspace Controls**: View mode segmented toggle (`Split` / `3D` / `2D`) and `Layers` panel visibility toggle.
-- **Utilities & Primary CTA**: Help/About menu opening `HelpDialog` (keyboard shortcuts & workflow guide) and `AboutDialog`, paired with a single vivid lime-green `Export PNG` primary button.
+- **Utilities & Primary CTA**: two independent square icon buttons, `Keyboard Shortcuts` (`Keyboard` icon, opens `HelpDialog`, `data-testid="toolbar-shortcuts-btn"`) and `About Me` (`Info` icon, opens `AboutDialog`, `data-testid="toolbar-about-btn"`), paired with a single vivid lime-green `Export PNG` primary button.
 
 ### 2. Deterministic Tooltip Architecture (`src/engine/tooltipController.ts`, `src/components/ui/tooltip.tsx`)
 To prevent stale, adjacent, mis-targeted, or competing browser-generated tooltips:
@@ -523,3 +523,186 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 - **Vite dev server**: `vite.config.ts` sets `server.allowedHosts: ['.e2b.app']` so the sandbox live-preview host isn't rejected with HTTP 403. Leave this in place; remove it only if the preview host changes.
 - **Verification**: there is no automated layout test. Layout was verified in headless Chromium with Playwright at 390, 820, 1100, 1440, and 1920px, checking pane percentages after drags, horizontal overflow (`document.documentElement.scrollWidth === innerWidth`), tab switching, canvas survival, and toolbar edge alignment. Run `npx tsc --noEmit`, `npx vite build`, and `npx --yes tsx --test src/engine/*.test.ts` after layout changes.
 - **Known gaps** (not yet implemented): toolbar icon buttons remain 24px (below the 44px touch guideline); on phones the top toolbar's right-hand controls (Split/3D/2D, Layers, Export) need a sideways scroll to reach; dialogs, popovers, and context menus have not been audited at phone width; the split ratio is not restored after a single-pane layout.
+
+---
+
+## Build Configuration & Code Splitting (`vite.config.ts`, `src/App.tsx`, `src/hooks/useMountOnce.ts`)
+
+1. **Native config loader**: `vite.config.ts` uses `import.meta.dirname` (not `__dirname`) for every path, so Vite's `configLoader: 'native'` warning does not appear. Do not reintroduce `__dirname`, `require`, or other CommonJS globals, and do not set `VITE_CONFIG_NATIVE_IGNORE_WARNING`.
+2. **Vendor chunks** (`build.rolldownOptions.output.codeSplitting.groups`): `vendor-react` (`react`, `react-dom`, `scheduler`) and `vendor-ui` (`@radix-ui`, `@floating-ui`, `react-remove-scroll`, `react-resizable-panels`, `lucide-react`, `class-variance-authority`, `clsx`, `tailwind-merge`). Without these groups the entry chunk stays above 500 kB.
+3. **3D viewport is lazy**: `App.tsx` loads `SkinViewport` with `React.lazy` inside a `Suspense` boundary (`ViewportLoading` fallback). Three.js is imported only by `src/engine/SkinRenderer.ts` and `src/engine/capeTextureCache.ts`, so it ends up in the `SkinViewport-*.js` chunk. The 2D editor renders without waiting for it. Do not add static imports of `SkinRenderer` or `three` to modules that load with the shell.
+4. **Dialogs load on first open**: `ImportSkinDialog`, `ExportDialog`, `CapeGalleryDialog`, `RecentProjectsDialog`, and `ColorAdjustDialog` are lazy. Each is mounted through `useMountOnce(open)`, which mounts it on first open and keeps it mounted afterwards, so its internal state survives close and reopen. `NewSkinDialog`, `RecoveryDialog`, `SaveProjectAsDialog`, `UnsavedChangesDialog`, and Toolbar's `HelpDialog`/`AboutDialog` are still eager.
+5. **Base path**: the production build prefixes every chunk URL with `/KusumaraSkinStudio/`. Lazy chunks were checked in `vite preview` under that base path.
+
+**Measured results (`bun run build`):**
+
+| Output | Before | After |
+| --- | --- | --- |
+| Entry JS (`index-*.js`) | 1,704.47 kB (468.42 kB gzip) | 423.01 kB (111.52 kB gzip) |
+| `SkinViewport-*.js` (3D, lazy) | — | 676.57 kB (167.21 kB gzip) |
+| `vendor-react-*.js` | — | 217.54 kB (68.03 kB gzip) |
+| `vendor-ui-*.js` | — | 288.92 kB (92.12 kB gzip) |
+| CSS | 61.98 kB | 61.98 kB |
+
+**Remaining warning**: Vite still reports one chunk above 500 kB, the lazy 3D chunk. Nearly all of Three.js is included because the renderer uses most of `three.core.js`, so it cannot be split further. Do not raise `build.chunkSizeWarningLimit` to hide it.
+
+**Verification notes**: `npx tsc --noEmit` (the `lint` script) and the 167 engine tests pass. The production build (served under the base path) and the dev server both load the 3D viewport, the 2D editor, and the layer panel with no runtime errors. Import a PNG through the lazy Import dialog, then export a PNG through the lazy Export dialog. Split-pane dragging and view switching still work. The only failed request in the sandbox is the Google Fonts stylesheet, which the sandbox cannot reach.
+
+---
+
+## 2D Canvas Wheel Zoom (`src/components/TextureEditor.tsx`)
+
+- The 2D well (`containerRef`) zooms with the vertical wheel, one level per accumulated 40 px (`WHEEL_ZOOM_STEP_PX`). Horizontal wheel events (`deltaY === 0`) are ignored and keep their default behaviour. Ctrl+wheel (trackpad pinch) also zooms the editor and is prevented.
+- The listener is attached natively with `{ passive: false }` in a `useEffect` and removed on cleanup. Do not use React `onWheel` with `preventDefault()`. React registers wheel listeners as passive, so the call is ignored and the browser logs "Unable to preventDefault inside passive event listener invocation."
+- Other wheel handlers must not call `preventDefault()`. `SelectionBar` only calls `stopPropagation()`, and the 3D viewport's OrbitControls manage their own listeners.
+
+---
+
+## Separate Selection to New Layer (`src/engine/selectionWorkflow.ts`, `src/engine/selectionTransform.ts`, `src/stores/skinStore.ts`, `src/components/SelectionBar.tsx`)
+
+- **Action**: the `Separate` button in the floating selection bar (`data-testid="selection-separate-layer-btn"`) calls `separateSelectionToNewLayer()`. It copies only the selected texels of the active layer into a new paint layer named `Separated Selection`, placed directly above the source.
+- **Pixel extraction**: `extractSelectionToBuffer()` returns a full-size texture buffer. Selected texels keep their original indices, and everything else is transparent (`0,0,0,0`). Rectangles and masks are clamped to the texture bounds, so edge-touching selections are handled. The source buffer is never modified. `countSelectedPixels()` drives the disabled state.
+- **Properties**: the new layer inherits `visible`, `opacity`, and `blendMode`. It is unlocked and has no mask. The source mask is not copied.
+- **Guards**: the action is blocked with a toast or disabled during a live transform, with no selection, with a selection that covers no texels, on adjustment layers, and while mask editing is active.
+- **History**: one `layer-add` entry labelled `Separate Selection to New Layer`. Undo removes the layer and restores the selection to the previous layer. Redo restores it with identical pixels.
+- **Store action**: `separateSelectionToNewLayer(sourceLayerId, pixels)` in `skinStore.ts` mirrors `duplicateLayer`, but takes the pixel buffer as an argument and does not copy the source mask.
+- **Tests**: `src/engine/separateSelection.test.ts` covers the store action, undo/redo, repeated operations, and the guards. `src/engine/selectionTransform.test.ts` covers extraction for rectangles, masks, edges, 64×32 skins, and empty selections. `separateSelection.test.ts` stubs `window.setTimeout` because `editorStore.showToast` needs it.
+
+---
+
+## Selection Tools: Ellipse, Magic Wand, Invert, Grow/Shrink (`src/engine/selectionOps.ts`)
+
+- **Shapes**: `SelectionShapeMode` is `'rect' | 'freehand' | 'ellipse' | 'wand'`. Ellipse and wand are items in the Selection tool group (`workspaceTools.ts`), next to Rectangle and Freehand. Items have no required shortcut now. `shortcut` is a display-only hint that is optional.
+- **Ellipse**: the drag path is the same as Rectangle. Preview and commit call `ellipseSelectionFromRect()`, which tests texel centers against the inscribed ellipse.
+- **Magic Wand**: a single click on the active layer's buffer calls `magicWandSelection()`. Distance is the largest per-channel RGBA difference. `wandTolerance` (0–100, default 20) maps onto 0–255. `wandContiguous` chooses a 4-connected flood fill or every matching texel. Settings live in `settingsByTool.select` and are set via `setWandTolerance` and `setWandContiguous`.
+- **Invert / Grow / Shrink**: `invertSelection()` and `growOrShrinkSelection()` run in `selectionWorkflow.ts` as `invertActiveSelection()` and `growActiveSelection(±1)`. Grow and shrink use a square structuring element, so corners stay square. Growing is clamped to the texture. Shrinking treats texels outside the texture as unselected, so edge selections erode from the edge. A shrink that would leave nothing keeps the selection and shows a toast.
+- **Mask representation**: every operation returns a normalized `SelectionRect` with a full-size mask, via `maskToSelectionRect()`, or `null` when empty. Inputs are never mutated. Selection changes are not recorded in history, which matches the existing selection behaviour.
+- **Not implemented yet**: feather (selection masks are binary, so feathering needs a soft-mask model), polygonal lasso, and saved or named selections.
+- **Tests**: `src/engine/selectionOps.test.ts` (11 tests).
+
+## Tone & Color Adjustment Layer (`src/engine/toneAdjust.ts`, `src/engine/adjustmentCompositor.ts`, `src/components/AdjustmentSettingsPanel.tsx`)
+
+1. **Non-destructive type**: `AdjustmentType` includes `'tone'`. Parameters live in `SkinLayer.tone` (`ToneParams`) and never touch pixel buffers. The layer is created from **Add Adjustment → Tone & Color** (`LayerPanel.tsx`) or the layer context menu.
+2. **Parameters** (`clampToneParams` sanitizes them): `exposure` (−3…+3 EV), `brightness` and `contrast` (−100…+100), `gamma` (0.1…3), `temperature` and `tint` (−100…+100), `grayscale`, `invert`, and `posterize` (0 = off, 2…32 levels). Operations run in a fixed order: exposure → brightness → contrast → gamma → temperature → tint → grayscale → posterize → invert. Math runs on sRGB 0–255 values, not linear light.
+3. **Pipeline**: `applyAdjustmentLayerToBuffer` builds a tonal lookup table once per pass and then applies the per-pixel ops. Opacity, masks (including `maskInverted`), and transparent pixels follow the same rules as the other adjustment types. An identity layer is skipped.
+4. **Editing & history**: sliders, switches, and **Reset Tone & Color** in `AdjustmentSettingsPanel.tsx` use `updateAdjustmentParams` with coalesced slider steps, so each drag makes one undo step. Duplicating, copying metadata (`cloneSkinLayerMeta`), and history snapshots all carry `tone`.
+5. **Persistence**: `projectFormat.ts` saves `tone` in `manifest.json` and validates each field on load, falling back to defaults for missing or invalid values.
+6. **Tests**: `src/engine/toneAdjust.test.ts` covers identity, exposure clamping, invert and grayscale, posterize, temperature direction, parameter sanitizing, transparency and opacity handling, black-mask bypass, clone metadata, and a `.kssp` save/load round trip.
+7. **Not yet implemented**: Levels, Color Balance, Exposure/Gamma as separate layers, color lookup/palette mapping, clipping to the layer below, and a non-destructive option in `ColorAdjustDialog`.
+
+## Custom Background Color Picker (`src/components/ViewSettingsPanel.tsx`, `src/components/ColorPicker.tsx`, `src/engine/backgroundPreviewBus.ts`)
+
+1. **Root cause**: the Custom Background control was a native `<input type="color">` whose `onChange` wrote `viewport.customBackground` to `editorStore` on every pointer move. Each write replaced the `viewport` object, re-rendering `SkinViewport` and rerunning its `[viewport]` settings effect. Baseline: each native `input` event cost a median of 4.2 ms, p95 12.5 ms, and max 23.7 ms on the main thread, before any WebGL work.
+2. **App-styled popover**: the control is a trigger styled like `PaneColorPickerButton` (swatch + mono HEX). It opens a `Popover` containing the shared `ColorPicker` in controlled mode (`value`, `onPreview`, `onCommit`). Foreground-only tools (eyedropper, paste, recent, palette) are hidden in that mode.
+3. **Transient drag path**: during drags, `ColorPicker` keeps HSV in refs and calls `onPreview` from its rAF throttle. The preview goes through `backgroundPreviewBus` to `SkinViewport`, which calls `SkinRenderer.previewCustomBackground()` (one reused `THREE.Color`, no store writes). The store is written once on commit (pointer-up, or each valid HEX/RGB entry). `clear()` runs on commit and when the popover closes.
+4. **Sync fix**: `ColorPicker` skips its external color-sync effect when the incoming color equals its own last committed color. Re-deriving HSV from 8-bit RGB lost hue at low brightness and snapped the hue slider.
+5. **Measured**: synthetic `pointermove` dispatch on the SV area, median 0.9 ms, p95 1.0 ms, max 1.3 ms, with the store untouched during the drag. This measures handler cost, not the native input path, so it is not a direct like-for-like comparison with the baseline above.
+6. **Verified** (production build, `/tmp/pw/bg-new.mjs`): SV drags (synthetic and real mouse), hue drag (ends at 359, no snap-back), valid HEX and RGB entry, 10 open/close cycles, Escape closes only the picker and leaves the parent panel open, no console warnings or errors.
+7. **Not yet tested**: low-end hardware, touch input, and a mid-drag screenshot of the 3D background. Both were on the plan but not run.
+
+## Make Opaque (Alpha Editing) (`src/engine/alphaRule.ts`, `src/engine/alphaOps.ts`, `src/engine/alphaWorkflow.ts`, `src/engine/adjustmentCompositor.ts`, `src/components/AlphaOperationsDialog.tsx`)
+
+- **Rule** (`makeOpaqueAlpha(alpha, weight)`): alpha 1–254 moves to 255. Alpha 0 and 255 are never changed. RGB is kept (straight alpha). An optional weight in 0..1 scales the change, which is how selection and layer-mask coverage are applied.
+- **Raster apply** (`makeTranslucentPixelsOpaque`): writes alpha only on the active layer. Scope is the whole layer or the current selection. Selection bounds and the layer mask are respected. The result is one `commitHistory` entry holding the old RGBA for every changed pixel, so undo restores the original data exactly.
+- **Preview**: `countMakeOpaqueCandidates` counts pixels that would change without mutating the buffer. The dialog shows this count before applying.
+- **Non-destructive**: an `alpha` adjustment layer (Make Opaque) uses the same `makeOpaqueAlpha` rule inside `applyAdjustmentLayerToBuffer`. It honors layer opacity and the mask, and the source layer is unchanged.
+- **Entry points**: layer right-click menu "Alpha Operations…" (raster layers only) opens `AlphaOperationsDialog`. The layer stack menu has "New Make Opaque Layer".
+- **Project format**: `alpha` is in the adjustment-type whitelist in `projectFormat.ts`.
+- **Tests**: `src/engine/alphaOps.test.ts` covers the rule, weight scaling, alpha 0 preservation, selection scope, layer-mask blocking, undo reversal, and the adjustment layer.
+- **Not implemented**: a separate "only partially transparent" toggle. The rule already leaves alpha 255 unchanged, so "all visible" and "partial only" give the same result.
+
+## Constrain Drawing to Skin Area (`src/engine/drawConstraint.ts`, `src/engine/PaintingEngine.ts`, `src/engine/advancedBrushes.ts`, `src/engine/skinDesignBrushes.ts`, `src/components/BrushSettingsPanel.tsx`)
+
+- **Modes** (`DrawConstraintMode`, stored in `toolStore.drawConstraint`):
+  - `unrestricted` (Off): no mask.
+  - `skin-regions`: only pixels inside recognized Minecraft UV rects for the active model (classic or slim) and layer (base or outer).
+  - `uv-region`: only the body part selected in the part selector. Disabled until a part is selected.
+- **Source of truth**: `getSkinUVRects` in `SkinUV.ts`. The mask is built from the rects, so the Skin Regions mask is exactly the union of the UV rects. Unused texture space is blocked unless the mode is Off.
+- **Caching**: `getDrawConstraintMask` caches each mask by (mode, model, format, layer, part). Pointer moves do not rebuild it.
+- **Enforcement at the pixel-write stage**, not by visual clipping:
+  - `PaintContext.drawMask` is checked in `isPixelAllowed`, which all pencil/brush/eraser writes pass through via `expandWithSymmetry` and `applyPixelsToBuffer`.
+  - `isFloodAllowed` applies it during bucket fill, so the fill cannot leak through blocked pixels.
+  - Advanced and design brushes write through `recordPixelWrite(ctx, …)`, which rejects any pixel where `drawMask[idx] !== 1`.
+  - Fill Selection (`selectionWorkflow.ts`) passes the mask too.
+  - All seven paint-context sites in `TextureEditor.tsx` and `SkinViewport.tsx` pass `drawMask`.
+- **UI**: a "Constrain to Skin Area" control in the brush settings popover, shown for pixel tools that have size or opacity. It has tooltips, an active-mode label, and pressed state. Styling follows the dark-gray and lime theme.
+- **Tests**: `src/engine/drawConstraint.test.ts` covers the classic and slim masks, the outer layer, a single part, 64x32 layouts, large brush stamps, erasing near a boundary, bucket fill containment, and the no-mask path.
+- **Known gap**: "Current UV Part" is shown as inactive but not visually disabled while no part is selected. Clicks are ignored, and the tooltip says to select a part first.
+
+## Per-Body-Part Inner & Outer Layer Visibility (`src/engine/partVisibility.ts`, `src/stores/editorStore.ts`, `src/engine/SkinRenderer.ts`, `src/components/PartsVisibilityPanel.tsx`, `src/engine/projectFormat.ts`)
+
+- **State**: `editorStore.partLayerVisibility` is a `BodyPartLayerVisibility` (`{ inner, outer }`, each a map from the six body parts to boolean). It is 3D-preview state only. The 2D texture, layer buffers, and exported PNG are never modified.
+- **Actions**: `togglePartLayerVisibility(kind, part)` changes one part on one layer. `setLayerKindVisibility(kind, visible)` changes all six parts of one layer type and leaves the other type alone. `resetPartLayerVisibility()` restores everything to visible. `togglePartVisibility(part)` is the whole-part toggle used by the 3D context menu and sets both layers of that part.
+- **Renderer**: `SkinRenderer.setPartVisibility` stores the two maps and calls `applyEffectiveVisibility`, which sets `mesh.visible` on each inner and outer mesh. Hidden geometry is not drawn and is skipped by raycasting (the raycaster only tests visible meshes). Meshes are not rebuilt, so toggling is immediate and the camera does not move. Build-time visibility also reads the same maps, so a model switch (classic and slim rebuild the meshes) keeps the current toggles.
+- **Cape**: the cape is attached to the body's base skin, so it follows `inner.body`.
+- **UI**: the 3D viewport's "Body part visibility controls" popover (the "Parts N/6" button) shows one row per part with Inner and Outer toggles. Each column has its own Show and Hide buttons, plus a "Reset all visibility" button. Counts in the headers update as you toggle. Toggles are ordinary buttons with `aria-pressed`, tooltips, and lime active styling.
+- **Persistence**: `.kssp` projects save the maps as `editorSettings.partLayerVisibility`, validated on load (missing or invalid entries default to visible). Projects without this field load with all parts visible, so state never carries over from the previously open project.
+- **Tests**: `src/engine/partLayerVisibility.test.ts` covers the four inner/outer combinations per part, that single-part and single-layer changes leave all others untouched, the global per-layer actions, the whole-part toggle, reset, and the project round trip.
+- **Browser check**: `/tmp/pw/parts-ui.mjs` (production build) toggled individual inner and outer parts, hid and showed each layer type globally, and reset. Button states matched expectations, with no console messages.
+- **Not verified**: per-pixel rendering of every part in a screenshot, model switching and skin replacement in the browser, and context-menu per-part toggles in the browser. These are covered only by the unit tests and code review.
+
+## Alpha Operations: Make Opaque, Remove Translucency, Remove All Transparency (`src/engine/alphaRule.ts`, `src/engine/alphaOps.ts`, `src/engine/alphaWorkflow.ts`, `src/engine/HistoryManager.ts`, `src/stores/skinStore.ts`, `src/components/AlphaOperationsDialog.tsx`)
+
+All three operations change alpha only. RGB is stored exactly as before, and dimensions and UV mapping are unchanged.
+
+| Operation | Alpha 0 | Alpha 1–254 | Alpha 255 |
+|---|---|---|---|
+| Make Opaque | unchanged | becomes 255 | unchanged |
+| Remove Translucency | unchanged | becomes 0 | unchanged |
+| Remove All Transparency | becomes 255 | becomes 255 | unchanged |
+
+- **Rules**: `applyAlphaOperationRule(op, alpha, weight)` in `alphaRule.ts`. The optional weight (0..1) scales the move. It is how selection and layer-mask coverage apply. Weight 0 changes nothing.
+- **Raster path**: `applyAlphaOperationToBuffer` in `alphaOps.ts` writes alpha in place and returns `PixelChange[]`. `countAlphaOperationCandidates` gives the preview count without writing.
+- **Scopes** (`AlphaScope`): `layer` (active raster layer), `selection` (active layer, limited to the selection and its mask), and `all-visible` (every visible, unlocked raster layer, with each layer's own mask). Locked, hidden, and adjustment layers are skipped. Masks are never modified.
+- **Undo/redo**: one history entry per operation. Single-layer scopes use the existing `pixels` entry. All visible layers use a new `pixels-batch` entry, which stores one change list per layer. Undo and redo restore each layer's original alpha and its `isModified` flag.
+- **Dialog**: "Alpha Operations" lists the three operations with tooltips. Remove All Transparency shows a red warning that invisible pixels (often black) will appear. A live count shows how many pixels would change. Nothing is applied until Apply. "Add Alpha Layer (non-destructive)" is offered for Make Opaque only.
+- **Non-destructive scope**: the Alpha adjustment layer supports Make Opaque only. Remove Translucency and Remove All Transparency are raster-only, so they always write to the layer's pixels and are undoable.
+- **Tests**: `src/engine/alphaOperations.test.ts` checks exact results for alpha 0, 1, 127, 254, and 255 for each operation. It also checks that RGB is unchanged, counts against a brute-force recount, weights, selection and mask limits, and the all-visible batch (visible layers change, locked layers do not, one undo restores all layers, redo reapplies).
+- **Browser check**: `/tmp/pw/alpha-ui.mjs` opened the dialog from the layer menu and confirmed the three operations, the warning, and the scope controls. No console messages.
+- **Not verified**: applying the operations in the browser and checking the result pixels; Remove Translucency on a layer with real translucent pixels.
+
+
+## Viewport Appearance: 2D and 3D (`src/engine/viewportAppearance.ts`, `src/engine/viewportPreferences.ts`, `src/engine/preferenceStorage.ts`, `src/stores/viewportAppearanceStore.ts`, `src/components/ViewportAppearancePanels.tsx`, `src/engine/SkinRenderer.ts`, `src/components/TextureEditor.tsx`)
+
+Display-only settings for the 2D texture editor and the 3D preview. They never change skin pixels, layers, history, or exported files, and they are not stored in project files.
+
+- **2D appearance** (toolbar button next to the 2D grid toggle): background presets and a custom colour (a preset sets the backdrop and both checkerboard tiles, so it is visible with the checkerboard on or off; a custom colour sets the backdrop and dark tile), transparency checkerboard (on/off, tile size Auto/4/6/8/12/16/24/32 px, light and dark tile colours, contrast), pixel grid colour, opacity, thickness (1–3 px) and auto-zoom visibility, and an optional background grid every 8 texels. The checkerboard is a cached canvas pattern, rebuilt only when its tile size or colours change.
+- **3D grid style** (inside the 3D View popover, under Pixel Grid): adaptive or custom line colour, thickness 0.5–3 px, and optional fade when texels shrink below about 2 screen pixels. These are shader uniforms, so changes do not rebuild meshes or textures.
+- **Reset** buttons restore defaults for each viewport independently. The defaults reproduce the previous look (checker `#232830`/`#1b1f26`, white grid at 6.5%, grid shown from 4x zoom, adaptive 3D ink).
+- **Persistence:** 2D appearance and 3D grid style are saved in localStorage under `kusumara.viewportAppearance.v1`. The 2D grid toggle, 3D background, 3D grid visibility and opacity are saved under `kusumara.viewportPrefs.v1`. Values are clamped on load, and malformed values fall back to defaults.
+- Grid lines are snapped to texel boundaries in device pixels.
+
+Tests: `viewportAppearance.test.ts` (defaults, contrast, checker sizing, grid visibility, normalization) and `viewportAppearanceStore.test.ts` (2D and 3D state stay independent, each reset is scoped). Browser-checked on the production build (port 4173): 2D popover changes and persistence, reset, 3D grid style section, and no console warnings.
+
+## Responsive Breakpoints (`src/lib/responsive.ts`, `src/components/WorkspaceSplitPane.tsx`)
+
+Layout decisions read shared media queries from `src/lib/responsive.ts`; don't hard-code widths elsewhere.
+
+- **Phone** (`PHONE_QUERY`): `max-width: 767.98px`, or `max-height: 500px` with a coarse pointer (phones in landscape). Shows one pane at a time with 3D Viewer / 2D Texture tabs.
+- **Stacked** (`STACKED_QUERY`): `max-width: 1023.98px`. Tablets and narrow laptops stack the 3D and 2D panes vertically with the resizable divider.
+- **Docked Layers panel** (`isDockedLayersViewport()`): open by default when the viewport is at least 768 px wide and not a short touch viewport (`not` cannot follow `and` in a media query, so the check is composed in code), so the panel doesn't cover the editor on first load.
+- Verified on production build at 1440×900, 1280×720, 1024×768, 820×1180, 844×390, and 390×844 for horizontal overflow and off-screen controls (none found). The console was clean.
+
+## Checkerboard Pattern Presets (`src/engine/checkerPatterns.ts`, `src/engine/advancedBrushes.ts`, `src/engine/brushStrokeRunner.ts`, `src/components/BrushSettingsPanel.tsx`)
+
+The Pattern Stamp brush has a Checkerboard group with three presets. Each preset is an N×N texel tile made of N/2-pixel cells:
+
+- `checker-2` (Checker 2×2): 1-pixel checks.
+- `checker-4` (Checker 4×4): 2-pixel cells.
+- `checker-8` (Checker 8×8): 4-pixel cells.
+
+**Selection:** click a preset in the Checkerboard group of the Pattern Stamp settings. The selected preset is highlighted in lime, and the thumbnail and the right-hand preview show the real tile. Pattern Scale is hidden for these presets because their size is fixed.
+
+**Painting:**
+
+- The phase is anchored to absolute atlas texels, not to the brush centre. A stroke keeps one continuous checkerboard across pointer samples and across strokes, and it never restarts at the cursor.
+- The brush footprint (brush size) is filled using the tile. Transparent cells (tile value 0) are skipped, so existing pixels are kept. Opaque colour is written exactly when opacity is 100%.
+- Flip H and Flip V transform the tile (and invert the 2×2 phase). Brush rotation is snapped to 90° steps, so output stays pixel-perfect.
+- Surface orientation in 3D is ignored for these presets. Orientation changes mid-stroke would shift the phase, so the fixed brush rotation is used.
+- Writes go through the same paint gate as other brushes (`expandWithSymmetry` / `recordPixelWrite`). This enforces texture bounds for 64×64 and 64×32, the active selection, layer masks, visibility, and body-part restrictions. A stroke is one undo step.
+
+**Shared 2D/3D path:** both viewports use `BrushStrokeSession` and `applyTextureBrush`, so the preset tiles and painting logic are identical.
+
+**Tests:** `checkerPatterns.test.ts` (tile arrangement, absolute phase, flips, rotation, snapping) and `checkerPatterns.paint.test.ts` (painted texels match the tile at all three sizes, continuity across samples and strokes, texture boundaries, selection, body-part restriction, undo/redo, and transparent cells preserved).
+
+**Not yet verified:** UV seam behaviour for strokes that cross face boundaries in 3D was not tested separately. It relies on the existing interpolation and paint gate.

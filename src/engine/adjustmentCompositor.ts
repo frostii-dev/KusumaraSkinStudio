@@ -3,6 +3,13 @@ import { SKIN_WIDTH, getSkinHeight } from './SkinTexture';
 import { applyHsvPixelWithContext, prepareHsvContext } from './hsvAdjust';
 import { applyRecolorPixelWithContext, prepareRecolorContext } from './recolor';
 import { buildCurvesLUT, isIdentityCurve } from './curves';
+import { makeOpaqueAlpha } from './alphaRule';
+import {
+  applyTonePixelWithContext,
+  isIdentityTone,
+  prepareToneContext,
+  type ToneContext,
+} from './toneAdjust';
 
 /**
  * Evaluates a single pixel's mask opacity (0..255) from an RGBA mask buffer
@@ -128,6 +135,22 @@ export function applyAdjustmentLayerToBuffer(
   let lutB: Uint8Array | null = null;
   let recolorCtx = null;
   let hsvCtx = null;
+  let toneCtx: ToneContext | null = null;
+
+  if (layer.adjustmentType === 'alpha') {
+    // Make Opaque as a non-destructive layer: only alpha changes, RGB is untouched.
+    for (let p = 0; p < totalPixels; p++) {
+      const i = p * 4;
+      const origA = buffer[i + 3];
+      if (origA === 0 || origA === 255) continue;
+      let maskVal = maskEnabled ? sampleMaskValue(mask, p, totalPixels) : 255;
+      if (maskEnabled && maskInverted) maskVal = 255 - maskVal;
+      const weight = (maskVal / 255) * opacity;
+      const nextA = makeOpaqueAlpha(origA, weight);
+      if (nextA !== origA) buffer[i + 3] = nextA;
+    }
+    return;
+  }
 
   if (layer.adjustmentType === 'curves' && layer.curves) {
     const c = layer.curves;
@@ -157,6 +180,9 @@ export function applyAdjustmentLayerToBuffer(
   } else if (layer.adjustmentType === 'hsv' && layer.hsv) {
     if (layer.hsv.strength <= 0) return;
     hsvCtx = prepareHsvContext(layer.hsv);
+  } else if (layer.adjustmentType === 'tone' && layer.tone) {
+    if (isIdentityTone(layer.tone)) return;
+    toneCtx = prepareToneContext(layer.tone);
   } else {
     return;
   }
@@ -187,6 +213,8 @@ export function applyAdjustmentLayerToBuffer(
       [resR, resG, resB] = applyRecolorPixelWithContext(origR, origG, origB, origA, recolorCtx);
     } else if (hsvCtx) {
       [resR, resG, resB] = applyHsvPixelWithContext(origR, origG, origB, origA, hsvCtx);
+    } else if (toneCtx) {
+      [resR, resG, resB] = applyTonePixelWithContext(origR, origG, origB, toneCtx);
     } else if (lutR && lutG && lutB) {
       resR = lutR[origR];
       resG = lutG[origG];

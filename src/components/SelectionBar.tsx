@@ -1,14 +1,18 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Check,
   ClipboardCopy,
   ClipboardPaste,
+  Contrast,
+  Expand,
+  Shrink,
   FlipHorizontal2,
   FlipVertical2,
   RotateCcw,
   RotateCw,
   Scaling,
   Scissors,
+  SquareSplitHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,13 +27,16 @@ import {
   enterSelectionTransform,
   pasteFromClipboard,
   resetSelectionTransform,
+  growActiveSelection,
+  invertActiveSelection,
+  separateSelectionToNewLayer,
 } from '../engine/selectionWorkflow';
 import { useSkinStore } from '../stores/skinStore';
 import { useEditorStore } from '../stores/editorStore';
 import { openContextMenuFromEvent } from '../stores/contextMenuStore';
 import { buildCanvas2dContextMenu } from '../engine/contextMenuBuilders';
 import { shouldAllowNativeContextMenu } from '../engine/contextMenuRegistry';
-import { wrapAngleDeg } from '../engine/selectionTransform';
+import { countSelectedPixels, wrapAngleDeg } from '../engine/selectionTransform';
 import { fillActiveSelectionWithFg, selectAllCanvas } from '../engine/selectionWorkflow';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -43,6 +50,20 @@ export const SelectionBar: React.FC = () => {
   const transformSession = useToolStore((s) => s.transformSession);
   const clipboard = useToolStore((s) => s.clipboard);
   const setSelection = useToolStore((s) => s.setSelection);
+  const skinFormat = useSkinStore((s) => s.format);
+  const separateBlockReason = useSkinStore((s) => {
+    const layer = s.layers.find((l) => l.id === s.selectedLayerId);
+    if (!layer) return 'Select a layer first';
+    if (layer.type === 'adjustment') return 'Adjustment layers have no pixels to separate';
+    if (s.activeMaskLayerId === layer.id) return 'Exit mask editing first';
+    return null;
+  });
+  const selectedPixelCount = useMemo(
+    () => countSelectedPixels(selection, skinFormat),
+    [selection, skinFormat],
+  );
+  const separateDisabledReason =
+    separateBlockReason ?? (selectedPixelCount === 0 ? 'Selection contains no pixels' : null);
 
   const openSelectionContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if (shouldAllowNativeContextMenu(e.target)) return;
@@ -233,6 +254,29 @@ export const SelectionBar: React.FC = () => {
             <TooltipTrigger asChild>
               <Button
                 type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-separate-layer-btn"
+                onClick={() => separateSelectionToNewLayer()}
+                disabled={separateDisabledReason !== null}
+                aria-label="Separate selection to new layer"
+              >
+                <SquareSplitHorizontal className="h-3 w-3" />
+                <span>Separate</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel
+                label="Separate Selection to New Layer"
+                description="Copies the selected pixels into a new layer. The original layer is unchanged."
+              />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
                 variant="ghost"
                 size="xs"
                 data-testid="selection-delete-pixels-btn"
@@ -245,6 +289,63 @@ export const SelectionBar: React.FC = () => {
             </TooltipTrigger>
             <TooltipContent side="bottom">
               <TooltipLabel label="Clear Selected Pixels" shortcut="Del" />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-invert-btn"
+                onClick={() => invertActiveSelection()}
+                aria-label="Invert selection"
+              >
+                <Contrast className="h-3 w-3" />
+                <span>Invert</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel label="Invert Selection" description="Select everything outside the current selection" />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-grow-btn"
+                onClick={() => growActiveSelection(1)}
+                aria-label="Grow selection by one pixel"
+              >
+                <Expand className="h-3 w-3" />
+                <span>Grow</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel label="Grow Selection" description="Expand the selection by 1 pixel" />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-shrink-btn"
+                onClick={() => growActiveSelection(-1)}
+                aria-label="Shrink selection by one pixel"
+              >
+                <Shrink className="h-3 w-3" />
+                <span>Shrink</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel label="Shrink Selection" description="Contract the selection by 1 pixel" />
             </TooltipContent>
           </Tooltip>
 

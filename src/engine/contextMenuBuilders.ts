@@ -865,7 +865,8 @@ export interface LayerRowMenuContext {
   onMoveUp: () => void;
   onMoveDown: () => void;
   onMergeDown: () => void;
-  onAdjustColors: () => void;
+  /** Opens the Make Opaque dialog for raster layers. */
+  onMakeOpaque?: () => void;
   onClearLayerPixels: () => void;
   onDeleteLayer: () => void;
 }
@@ -1054,14 +1055,18 @@ export function buildLayerRowContextMenu(ctx: LayerRowMenuContext): ContextMenuN
   if (!isAdj) {
     nodes.push(
       { kind: 'separator', id: 'layer-sep-px' },
-      {
-        kind: 'item',
-        id: 'layer-adjust-colors',
-        label: 'Adjust Colors…',
-        icon: 'sliders',
-        disabled: ctx.layer.locked,
-        onSelect: ctx.onAdjustColors,
-      },
+      ...(ctx.onMakeOpaque
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'layer-make-opaque',
+              label: 'Alpha Operations…',
+              icon: 'sliders' as const,
+              disabled: ctx.layer.locked,
+              onSelect: ctx.onMakeOpaque,
+            },
+          ]
+        : []),
       {
         kind: 'item',
         id: 'layer-clear-pixels',
@@ -1140,6 +1145,13 @@ export function buildLayerEmptyContextMenu(ctx: LayerEmptyMenuContext): ContextM
           label: 'Hue & Saturation',
           icon: 'sun',
           onSelect: () => ctx.onCreateAdjustment('hsv'),
+        },
+        {
+          kind: 'item',
+          id: 'layers-adj-tone',
+          label: 'Tone & Color',
+          icon: 'sun',
+          onSelect: () => ctx.onCreateAdjustment('tone'),
         },
       ],
     },

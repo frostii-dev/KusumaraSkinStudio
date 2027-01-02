@@ -1,8 +1,15 @@
 import { create } from 'zustand';
+import { isDockedLayersViewport } from '../lib/responsive';
+import {
+  loadViewportPreferences,
+  saveViewportPreferences,
+  type StoredViewportPrefs,
+} from '../engine/viewportPreferences';
 import type {
   AnimationMode,
   BackgroundPreset,
   BodyPartId,
+  BodyPartLayerVisibility,
   BodyPartVisibility,
   CameraViewPreset,
   CharacterPose,
@@ -16,7 +23,11 @@ import type {
 } from '../types/skin';
 import {
   createAllPartsVisibility,
-  createDefaultPartVisibility,
+  createDefaultPartLayerVisibility,
+  getAnyLayerVisibility,
+  setLayerKindForAllParts,
+  setPartLayerVisibility,
+  type BodyPartLayerKind,
 } from '../engine/partVisibility';
 import {
   DEFAULT_LIGHTING_SETTINGS,
@@ -48,7 +59,8 @@ interface EditorStoreState {
   // 3D Character Pane View State
   lighting: LightingSettings;
   viewport: ViewportSettings;
-  partVisibility: BodyPartVisibility;
+  /** Per-part visibility for the inner (base) and outer (overlay) layers. 3D preview only. */
+  partLayerVisibility: BodyPartLayerVisibility;
   cameraRequest: { preset: CameraViewPreset; seq: number };
   zoom3dRequest: { factor: number; seq: number };
 
@@ -71,6 +83,7 @@ interface EditorStoreState {
   showExportDialog: boolean;
   showRecentProjectsDialog: boolean;
   showColorAdjustDialog: boolean;
+  showAlphaOperationsDialog: boolean;
   toast: ToastMessage | null;
 
   setLayout: (layout: WorkspaceLayout) => void;
@@ -92,9 +105,15 @@ interface EditorStoreState {
   setBackgroundPreset: (preset: BackgroundPreset) => void;
   setInteractionMode: (mode: ViewportInteractionMode) => void;
   setPose: (pose: CharacterPose) => void;
+  /** Whole-part toggle (both layers). Used by the 3D context menu. */
   togglePartVisibility: (part: BodyPartId) => void;
   showAllParts: () => void;
   hideAllParts: () => void;
+  togglePartLayerVisibility: (kind: BodyPartLayerKind, part: BodyPartId) => void;
+  /** Sets every part of one layer kind; the other kind is not affected. */
+  setLayerKindVisibility: (kind: BodyPartLayerKind, visible: boolean) => void;
+  resetPartLayerVisibility: () => void;
+  setPartLayerVisibilityState: (visibility: BodyPartLayerVisibility) => void;
 
   setAnimationMode: (mode: AnimationMode) => void;
   setAnimationPlaying: (playing: boolean) => void;
@@ -121,10 +140,13 @@ interface EditorStoreState {
   setShowExportDialog: (open: boolean) => void;
   setShowRecentProjectsDialog: (open: boolean) => void;
   setShowColorAdjustDialog: (open: boolean) => void;
+  setShowAlphaOperationsDialog: (open: boolean) => void;
 
   showToast: (text: string, tone?: 'neutral' | 'success' | 'error') => void;
   clearToast: () => void;
 }
+
+const storedViewportPrefs: StoredViewportPrefs = loadViewportPreferences();
 
 let toastTimer: number | null = null;
 let nextToastId = 1;
@@ -136,14 +158,14 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   zoom2d: 7,
   mode2d: 'tool',
   fit2dSeq: 0,
-  showPixelGrid2d: true,
+  showPixelGrid2d: storedViewportPrefs.showPixelGrid2d ?? true,
   showRegionOutlines2d: true,
   showRegionLabels2d: false,
   activeBodyPart: null,
 
   lighting: { ...DEFAULT_LIGHTING_SETTINGS },
-  viewport: { ...DEFAULT_VIEWPORT_SETTINGS },
-  partVisibility: createDefaultPartVisibility(),
+  viewport: { ...DEFAULT_VIEWPORT_SETTINGS, ...storedViewportPrefs.viewport },
+  partLayerVisibility: createDefaultPartLayerVisibility(),
   cameraRequest: { preset: 'default', seq: 0 },
   zoom3dRequest: { factor: 1, seq: 0 },
 
@@ -158,12 +180,13 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   showCapeGallery: false,
 
   // Docked on desktop; starts closed on phone-sized screens so it doesn't cover the workspace.
-  showLayerPanel: typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches,
+  showLayerPanel: typeof window === 'undefined' || isDockedLayersViewport(),
   showNewSkinDialog: false,
   showImportDialog: false,
   showExportDialog: false,
   showRecentProjectsDialog: false,
   showColorAdjustDialog: false,
+  showAlphaOperationsDialog: false,
   toast: null,
 
   setLayout: (layout) => set({ layout }),
@@ -219,16 +242,51 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
     })),
 
   togglePartVisibility: (part) =>
-    set((s) => ({
-      partVisibility: {
-        ...s.partVisibility,
-        [part]: !s.partVisibility[part],
+    set((s) => {
+      const next = !getAnyLayerVisibility(s.partLayerVisibility)[part];
+      return {
+        partLayerVisibility: {
+          inner: { ...s.partLayerVisibility.inner, [part]: next },
+          outer: { ...s.partLayerVisibility.outer, [part]: next },
+        },
+      };
+    }),
+
+  showAllParts: () =>
+    set({
+      partLayerVisibility: {
+        inner: createAllPartsVisibility(true),
+        outer: createAllPartsVisibility(true),
       },
+    }),
+
+  hideAllParts: () =>
+    set({
+      partLayerVisibility: {
+        inner: createAllPartsVisibility(false),
+        outer: createAllPartsVisibility(false),
+      },
+    }),
+
+  togglePartLayerVisibility: (kind, part) =>
+    set((s) => ({
+      partLayerVisibility: setPartLayerVisibility(
+        s.partLayerVisibility,
+        kind,
+        part,
+        !s.partLayerVisibility[kind][part],
+      ),
     })),
 
-  showAllParts: () => set({ partVisibility: createAllPartsVisibility(true) }),
+  setLayerKindVisibility: (kind, visible) =>
+    set((s) => ({
+      partLayerVisibility: setLayerKindForAllParts(s.partLayerVisibility, kind, visible),
+    })),
 
-  hideAllParts: () => set({ partVisibility: createAllPartsVisibility(false) }),
+  resetPartLayerVisibility: () =>
+    set({ partLayerVisibility: createDefaultPartLayerVisibility() }),
+
+  setPartLayerVisibilityState: (visibility) => set({ partLayerVisibility: visibility }),
 
   setAnimationMode: (animationMode) =>
     set((s) => {
@@ -304,6 +362,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   setShowExportDialog: (showExportDialog) => set({ showExportDialog }),
   setShowRecentProjectsDialog: (showRecentProjectsDialog) => set({ showRecentProjectsDialog }),
   setShowColorAdjustDialog: (showColorAdjustDialog) => set({ showColorAdjustDialog }),
+  setShowAlphaOperationsDialog: (showAlphaOperationsDialog) => set({ showAlphaOperationsDialog }),
 
   showToast: (text, tone = 'neutral') => {
     if (toastTimer) window.clearTimeout(toastTimer);
@@ -316,3 +375,19 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
   clearToast: () => set({ toast: null }),
 }));
+
+// Remember the viewport preferences that are not part of any project. Saves only when one of
+// the remembered fields changes, so unrelated edits do not touch storage.
+useEditorStore.subscribe((state, prev) => {
+  if (state.viewport === prev.viewport && state.showPixelGrid2d === prev.showPixelGrid2d) return;
+  const v = state.viewport;
+  saveViewportPreferences({
+    showPixelGrid2d: state.showPixelGrid2d,
+    viewport: {
+      backgroundPreset: v.backgroundPreset,
+      customBackground: v.customBackground,
+      showPixelGrid3d: v.showPixelGrid3d,
+      pixelGridOpacity3d: v.pixelGridOpacity3d,
+    },
+  });
+});

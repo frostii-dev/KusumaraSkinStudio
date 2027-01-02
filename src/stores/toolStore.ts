@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { DrawConstraintMode } from '../engine/drawConstraint';
 import type {
   BlendBrushMode,
   BrushOrientationMode,
@@ -125,6 +126,9 @@ export interface ToolStoreState {
   mirror: MirrorSettings;
   settingsByTool: Record<ToolId, ToolSettings>;
   selection: SelectionRect | null;
+  /** Drawing constraint: restricts pixel writes to skin UV regions (see drawConstraint.ts). */
+  drawConstraint: DrawConstraintMode;
+  setDrawConstraint: (mode: DrawConstraintMode) => void;
   transformSession: SelectionTransformSession | null;
   clipboard: SelectionClipboard | null;
   cloneSource: CloneSourcePoint | null;
@@ -213,6 +217,8 @@ export interface ToolStoreState {
   setClipboard: (clipboard: SelectionClipboard | null) => void;
   setSelectionShape: (shape: SelectionShapeMode) => void;
   setSelectionCombine: (combine: SelectionCombineMode) => void;
+  setWandTolerance: (tolerance: number) => void;
+  setWandContiguous: (contiguous: boolean) => void;
 
   setReplaceTolerance: (tolerance: number) => void;
   setReplaceBodyPartOnly: (only: boolean) => void;
@@ -243,6 +249,8 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
   mirror: { ...DEFAULT_MIRROR_SETTINGS },
   settingsByTool: createSettingsByToolMap(),
   selection: null,
+  drawConstraint: 'unrestricted',
+  setDrawConstraint: (drawConstraint) => set({ drawConstraint }),
   transformSession: null,
   clipboard: null,
   cloneSource: null,
@@ -734,6 +742,18 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
   setSelectionCombine: (selectionCombine) =>
     set((s) => ({
       settingsByTool: patchToolInMap(s.settingsByTool, 'select', { selectionCombine }),
+    })),
+
+  setWandTolerance: (tolerance) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'select', {
+        wandTolerance: Math.max(0, Math.min(100, Math.round(tolerance))),
+      }),
+    })),
+
+  setWandContiguous: (wandContiguous) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'select', { wandContiguous }),
     })),
 
   setReplaceTolerance: (tolerance) =>

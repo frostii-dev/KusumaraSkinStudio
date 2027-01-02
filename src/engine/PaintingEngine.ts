@@ -20,6 +20,8 @@ export interface PaintContext {
   mirror: MirrorSettings;
   selection: SelectionRect | null;
   bodyPartRestriction?: BodyPartId | null;
+  /** Drawing-constraint allow mask (1 = drawable). Null/undefined = unrestricted. */
+  drawMask?: Uint8Array | null;
 }
 
 /**
@@ -109,14 +111,28 @@ export function isInsideSelection(x: number, y: number, sel: SelectionRect | nul
   return true;
 }
 
+/** Selection + drawing-constraint check used by flood fill traversal. */
+function isFloodAllowed(
+  x: number,
+  y: number,
+  ctx: Pick<PaintContext, 'selection' | 'drawMask' | 'format'>,
+): boolean {
+  if (!isInsideSelection(x, y, ctx.selection)) return false;
+  return !ctx.drawMask || ctx.drawMask[y * SKIN_WIDTH + x] === 1;
+}
+
 export function isPixelAllowed(
   x: number,
   y: number,
-  ctx: Pick<PaintContext, 'format' | 'model' | 'layer' | 'selection' | 'bodyPartRestriction'>,
+  ctx: Pick<
+    PaintContext,
+    'format' | 'model' | 'layer' | 'selection' | 'bodyPartRestriction' | 'drawMask'
+  >,
 ): boolean {
   const h = getSkinHeight(ctx.format);
   if (x < 0 || y < 0 || x >= SKIN_WIDTH || y >= h) return false;
   if (!isInsideSelection(x, y, ctx.selection)) return false;
+  if (ctx.drawMask && ctx.drawMask[y * SKIN_WIDTH + x] !== 1) return false;
   if (ctx.bodyPartRestriction) {
     const rect = findUVRectAt(x, y, ctx.model, ctx.format, ctx.layer);
     if (!rect || rect.part !== ctx.bodyPartRestriction) return false;
@@ -133,7 +149,7 @@ export function expandWithSymmetry(
   size: number,
   ctx: Pick<
     PaintContext,
-    'format' | 'model' | 'layer' | 'mirror' | 'selection' | 'bodyPartRestriction'
+    'format' | 'model' | 'layer' | 'mirror' | 'selection' | 'bodyPartRestriction' | 'drawMask'
   >,
   clipRect?: { x: number; y: number; w: number; h: number },
 ): Array<{ x: number; y: number }> {
@@ -264,7 +280,7 @@ export function floodFillBuffer(
   const sx = Math.round(startX);
   const sy = Math.round(startY);
   if (sx < 0 || sy < 0 || sx >= SKIN_WIDTH || sy >= h) return [];
-  if (!isInsideSelection(sx, sy, ctx.selection)) return [];
+  if (!isFloodAllowed(sx, sy, ctx)) return [];
 
   const seedPoints = ctx.mirror.enabled
     ? getMirroredPixels(
@@ -284,7 +300,7 @@ export function floodFillBuffer(
 
   for (const seed of seedPoints) {
     if (seed.x < 0 || seed.y < 0 || seed.x >= SKIN_WIDTH || seed.y >= h) continue;
-    if (!isInsideSelection(seed.x, seed.y, ctx.selection)) continue;
+    if (!isFloodAllowed(seed.x, seed.y, ctx)) continue;
 
     const si = (seed.y * SKIN_WIDTH + seed.x) * 4;
     const target: RGBA = {
@@ -301,7 +317,7 @@ export function floodFillBuffer(
     while (stack.length > 0) {
       const [x, y] = stack.pop()!;
       if (x < 0 || y < 0 || x >= SKIN_WIDTH || y >= h) continue;
-      if (!isInsideSelection(x, y, ctx.selection)) continue;
+      if (!isFloodAllowed(x, y, ctx)) continue;
       const idx = y * SKIN_WIDTH + x;
       if (visited[idx]) continue;
       visited[idx] = 1;

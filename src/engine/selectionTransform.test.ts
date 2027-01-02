@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEmptyLayerBuffer, getPixel, setPixel, SKIN_WIDTH } from './SkinTexture';
 import {
+  countSelectedPixels,
+  extractSelectionToBuffer,
   clearSelectionPixels,
   computeResizedTransform,
   computeRotatedTransformAngle,
@@ -228,4 +230,65 @@ test('Copy, Cut, Paste, and Clear selection pixels preserve underlay and single-
   const cleared = clearSelectionPixels('64x64', buf, sel);
   assert.equal(cleared.length, 1);
   assert.equal(getPixel(buf, '64x64', 8, 8).a, 0);
+});
+
+const rgba = (p: { r: number; g: number; b: number; a: number }) => [p.r, p.g, p.b, p.a];
+
+test('Separate Selection extracts only selected texels at their original positions and leaves the source untouched', () => {
+  const buf = createEmptyLayerBuffer('64x64');
+  setPixel(buf, '64x64', 4, 4, { r: 10, g: 20, b: 30, a: 255 });
+  setPixel(buf, '64x64', 5, 4, { r: 40, g: 50, b: 60, a: 128 });
+  setPixel(buf, '64x64', 20, 20, { r: 1, g: 2, b: 3, a: 255 });
+  const sourceBefore = new Uint8ClampedArray(buf);
+
+  // Rectangle covers (4..5, 4..4) plus (20,20) is outside the selection
+  const sel = { x: 4, y: 4, w: 2, h: 1 };
+  const out = extractSelectionToBuffer('64x64', buf, sel);
+  assert.ok(out);
+  assert.equal(out.length, buf.length);
+  assert.deepEqual(rgba(getPixel(out, '64x64', 4, 4)), [10, 20, 30, 255]);
+  assert.deepEqual(rgba(getPixel(out, '64x64', 5, 4)), [40, 50, 60, 128]);
+  assert.equal(getPixel(out, '64x64', 20, 20).a, 0, 'outside selection must be transparent');
+  assert.deepEqual(buf, sourceBefore, 'source layer must not change');
+});
+
+test('Separate Selection respects irregular masks and partially transparent texels', () => {
+  const buf = createEmptyLayerBuffer('64x64');
+  setPixel(buf, '64x64', 2, 2, { r: 200, g: 0, b: 0, a: 255 });
+  setPixel(buf, '64x64', 3, 2, { r: 0, g: 200, b: 0, a: 0 });
+  setPixel(buf, '64x64', 3, 3, { r: 0, g: 0, b: 200, a: 255 });
+  const mask = new Uint8Array(64 * 64);
+  mask[2 * 64 + 2] = 1;
+  mask[2 * 64 + 3] = 1; // selected but fully transparent -> stays transparent
+  const sel = { x: 2, y: 2, w: 2, h: 2, mask };
+  const out = extractSelectionToBuffer('64x64', buf, sel);
+  assert.ok(out);
+  assert.deepEqual(rgba(getPixel(out, '64x64', 2, 2)), [200, 0, 0, 255]);
+  assert.equal(getPixel(out, '64x64', 3, 2).a, 0);
+  assert.equal(getPixel(out, '64x64', 3, 3).a, 0, 'unselected masked-out texel must be dropped');
+  assert.equal(countSelectedPixels(sel, '64x64'), 2);
+});
+
+test('Separate Selection handles edge-touching selections and 64x32 skins', () => {
+  const buf = createEmptyLayerBuffer('64x32');
+  setPixel(buf, '64x32', 63, 31, { r: 9, g: 9, b: 9, a: 255 });
+  setPixel(buf, '64x32', 0, 0, { r: 7, g: 7, b: 7, a: 255 });
+  // Selection overhangs the right and bottom edges; must be clamped, not wrapped
+  const out = extractSelectionToBuffer('64x32', buf, { x: 60, y: 28, w: 10, h: 10 });
+  assert.ok(out);
+  assert.equal(out.length, buf.length);
+  assert.deepEqual(rgba(getPixel(out, '64x32', 63, 31)), [9, 9, 9, 255]);
+  assert.equal(getPixel(out, '64x32', 0, 0).a, 0);
+  assert.equal(countSelectedPixels({ x: 60, y: 28, w: 10, h: 10 }, '64x32'), 4 * 4);
+});
+
+test('Separate Selection returns null for empty, off-canvas, or fully-masked-out selections', () => {
+  const buf = createEmptyLayerBuffer('64x64');
+  assert.equal(extractSelectionToBuffer('64x64', buf, null), null);
+  assert.equal(extractSelectionToBuffer('64x64', buf, { x: 70, y: 70, w: 4, h: 4 }), null);
+  assert.equal(extractSelectionToBuffer('64x64', buf, { x: 0, y: 0, w: 0, h: 5 }), null);
+  const empty = { x: 0, y: 0, w: 4, h: 4, mask: new Uint8Array(64 * 64) };
+  assert.equal(extractSelectionToBuffer('64x64', buf, empty), null);
+  assert.equal(countSelectedPixels(empty, '64x64'), 0);
+  assert.equal(countSelectedPixels(null, '64x64'), 0);
 });

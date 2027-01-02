@@ -19,6 +19,8 @@ import {
   Scan,
   Sliders,
   SunMedium,
+  Thermometer,
+  Droplet,
   Trash2,
   TrendingUp,
   Unlock,
@@ -229,6 +231,24 @@ const ADJUSTMENT_VISUALS: Record<
     iconColor: 'text-[#fbbf24]',
     accentHex: '#f59e0b',
     Icon: SunMedium,
+  },
+  tone: {
+    badge: 'TON',
+    label: 'Tone & Color',
+    iconBg: 'bg-[#1d2129]',
+    iconBorder: 'border-[#4b5563]',
+    iconColor: 'text-[#d4d4d8]',
+    accentHex: '#a1a1aa',
+    Icon: Thermometer,
+  },
+  alpha: {
+    badge: 'ALP',
+    label: 'Make Opaque',
+    iconBg: 'bg-[#102a2a]',
+    iconBorder: 'border-[#2f6b66]',
+    iconColor: 'text-[#5eead4]',
+    accentHex: '#2dd4bf',
+    Icon: Droplet,
   },
 };
 
@@ -914,8 +934,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           if (canMoveDown) reorderLayers(layer.id, currentLayers[layerIdx - 1].id, 'below');
         },
         onMergeDown: () => requestMergeDown(layer),
-        onAdjustColors: () => {
-          if (!isAdj) openColorAdjustForLayer(layer.id);
+        onMakeOpaque: () => {
+          selectLayer(layer.id);
+          useEditorStore.getState().setShowAlphaOperationsDialog(true);
         },
         onClearLayerPixels: () => {
           selectLayer(layer.id);
@@ -961,7 +982,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
     <aside
       data-testid="layer-panel"
       aria-label="Layers panel"
-      className="relative flex h-full w-72 shrink-0 flex-col border-l border-[#2b303a] bg-[#16191e] text-[#e8ecf2] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-[min(18rem,88vw)] max-md:shadow-2xl"
+      className="relative flex h-full w-64 shrink-0 flex-col border-l border-[#2b303a] bg-[#16191e] text-[#e8ecf2] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-[min(18rem,88vw)] max-md:shadow-2xl"
     >
       {/* Header */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-[#262b34] px-2.5">
@@ -1056,6 +1077,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               >
                 <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
                 <span>Hue &amp; Saturation</span>
+              </button>
+              <button
+                type="button"
+                data-testid="add-adjustment-tone"
+                onClick={() => {
+                  setAdjustMenuOpen(false);
+                  createAdjustmentLayer('tone');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Thermometer className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>Tone &amp; Color</span>
               </button>
             </PopoverContent>
           </Popover>
@@ -1182,6 +1215,30 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               >
                 <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
                 <span>New HSV Adjustment</span>
+              </button>
+              <button
+                type="button"
+                data-testid="layer-stack-add-tone-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('tone');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Thermometer className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New Tone &amp; Color Adjustment</span>
+              </button>
+              <button
+                type="button"
+                data-testid="layer-stack-add-alpha-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('alpha');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Droplet className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New Make Opaque Layer</span>
               </button>
               <div className="my-1 h-px bg-[#262b34]" />
               <button

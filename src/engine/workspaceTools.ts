@@ -1,4 +1,4 @@
-import type { ToolId, ToolSettings } from '../types/skin';
+import type { SelectionShapeMode, ToolId, ToolSettings } from '../types/skin';
 import { createDefaultToolSettings } from './brushPresets';
 
 /**
@@ -23,8 +23,9 @@ export interface Tool2DActionItem {
   key: string;
   toolId: ToolId;
   label: string;
-  shortcut: string;
-  selectionShape?: 'rect' | 'freehand';
+  /** Display-only hint; no key binding is attached to it. */
+  shortcut?: string;
+  selectionShape?: SelectionShapeMode;
 }
 
 export interface Tool2DGroup {
@@ -94,6 +95,19 @@ export const TOOLS_2D_GROUPS: readonly Tool2DGroup[] = [
         label: 'Freehand Selection',
         shortcut: 'M',
         selectionShape: 'freehand',
+      },
+      {
+        key: 'select-ellipse',
+        toolId: 'select',
+        label: 'Elliptical Selection',
+        shortcut: 'M',
+        selectionShape: 'ellipse',
+      },
+      {
+        key: 'select-wand',
+        toolId: 'select',
+        label: 'Magic Wand',
+        selectionShape: 'wand',
       },
       { key: 'move', toolId: 'move', label: 'Move Selection', shortcut: 'V' },
       { key: 'selectFill', toolId: 'selectFill', label: 'Fill Selection', shortcut: 'F' },

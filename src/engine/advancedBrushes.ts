@@ -1,3 +1,10 @@
+import {
+  CHECKER_PRESETS,
+  isCheckerPattern,
+  type CheckerPatternId,
+  quarterTurnsFromDegrees,
+  sampleCheckerWeight,
+} from './checkerPatterns';
 import type {
   BlendBrushMode,
   CloneSourcePoint,
@@ -48,12 +55,18 @@ export interface RegionRect {
   h: number;
 }
 
+/**
+ * Single pixel-writing choke point for brush strokes. Enforces the drawing-constraint
+ * allow mask (`ctx.drawMask`) so no brush can write outside the permitted UV regions.
+ */
 function recordPixelWrite(
-  buffer: Uint8ClampedArray,
+  ctx: { buffer: Uint8ClampedArray; drawMask?: Uint8Array | null },
   idx: number,
   next: RGBA,
   changeMap: Map<number, PixelChange>,
 ): boolean {
+  if (ctx.drawMask && ctx.drawMask[idx] !== 1) return false;
+  const buffer = ctx.buffer;
   const i = idx * 4;
   const oldR = buffer[i];
   const oldG = buffer[i + 1];
@@ -218,7 +231,7 @@ export function applyBlendBrush(
       a: nextA,
     };
 
-    if (recordPixelWrite(ctx.buffer, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
+    if (recordPixelWrite(ctx, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
       mutated = true;
     }
   }
@@ -325,7 +338,7 @@ export function applyShadingBrush(
       const rgb = hsvToRgb(h, nextS, nextV);
       if (
         recordPixelWrite(
-          ctx.buffer,
+          ctx,
           idx,
           { r: rgb.r, g: rgb.g, b: rgb.b, a: cur.a },
           changeMap,
@@ -445,7 +458,7 @@ export function applyCloneBrush(
           effOpacity >= 0.999 && sampled.a === 255
             ? sampled
             : blendSourceOver(cur, sampled, effOpacity);
-        if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+        if (recordPixelWrite(ctx, idx, next, changeMap)) {
           mutated = true;
         }
       }
@@ -582,7 +595,7 @@ export function applyDitherBrush(
     const cur = readPixel(ctx.buffer, pt.x, pt.y);
     const next =
       opacity >= 0.999 && chosen.a === 255 ? chosen : blendSourceOver(cur, chosen, opacity);
-    if (recordPixelWrite(ctx.buffer, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
+    if (recordPixelWrite(ctx, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
       mutated = true;
     }
   }
@@ -598,7 +611,11 @@ export interface TexturePatternDef {
   weights: number[]; // 0 = transparent, 0..1 = alpha weight
 }
 
-export const BUILTIN_TEXTURE_PATTERNS: Record<Exclude<TexturePatternId, 'custom'>, TexturePatternDef> = {
+// Checkerboard presets are generated from checkerPatterns.ts, not stored here.
+export const BUILTIN_TEXTURE_PATTERNS: Record<
+  Exclude<TexturePatternId, 'custom' | CheckerPatternId>,
+  TexturePatternDef
+> = {
   stripes: {
     size: 4,
     weights: [
@@ -695,6 +712,9 @@ export function sampleTexturePatternWeight(
   flipV = false,
 ): number {
   const s = Math.max(1, Math.min(3, Math.round(scale)));
+  if (isCheckerPattern(pattern)) {
+    return sampleCheckerWeight(dx, dy, CHECKER_PRESETS[pattern], flipH, flipV, quarterTurnsFromDegrees(rotationDeg));
+  }
   const { rx, ry } = inverseRotatePoint(dx, dy, rotationDeg);
   const fx = flipH ? -rx : rx;
   const fy = flipV ? -ry : ry;
@@ -761,6 +781,32 @@ export function applyTextureBrush(
   const s = Math.max(1, Math.min(3, Math.round(scale)));
 
   for (const center of centers) {
+    if (isCheckerPattern(pattern)) {
+      // Absolute-anchored checkerboard: same output for any stroke, 2D or 3D input.
+      const preset = CHECKER_PRESETS[pattern];
+      const turns = quarterTurnsFromDegrees(rotationDeg);
+      const checkOffsets = expandBrushFootprint(0, 0, brushSize);
+      for (const off of checkOffsets) {
+        const px = center.x + off.x;
+        const py = center.y + off.y;
+        if (sampleCheckerWeight(px, py, preset, flipH, flipV, turns) === 0) continue;
+        const targets = expandWithSymmetry(px, py, 1, ctx, clipRect);
+        for (const pt of targets) {
+          const idx = pt.y * SKIN_WIDTH + pt.x;
+          if (seen.has(idx)) continue;
+          seen.add(idx);
+          const cur = readPixel(ctx.buffer, pt.x, pt.y);
+          const effOp = Math.max(0.02, Math.min(1, opacity));
+          const next =
+            effOp >= 0.999 && fgColor.a === 255 ? fgColor : blendSourceOver(cur, fgColor, effOp);
+          if (recordPixelWrite(ctx, idx, next, changeMap)) {
+            mutated = true;
+          }
+        }
+      }
+      continue;
+    }
+
     if (pattern === 'custom' && customStamp && customStamp.width > 0 && customStamp.height > 0) {
       const spanW = customStamp.width * s;
       const spanH = customStamp.height * s;
@@ -789,7 +835,7 @@ export function applyTextureBrush(
             const srcColor: RGBA = { r: sampled.r, g: sampled.g, b: sampled.b, a: 255 };
             const next =
               effOp >= 0.999 ? srcColor : blendSourceOver(cur, srcColor, effOp);
-            if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+            if (recordPixelWrite(ctx, idx, next, changeMap)) {
               mutated = true;
             }
           }
@@ -822,7 +868,7 @@ export function applyTextureBrush(
         const effOp = Math.max(0.02, Math.min(1, opacity * weight));
         const next =
           effOp >= 0.999 && fgColor.a === 255 ? fgColor : blendSourceOver(cur, fgColor, effOp);
-        if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+        if (recordPixelWrite(ctx, idx, next, changeMap)) {
           mutated = true;
         }
       }
@@ -969,7 +1015,7 @@ export function applySelectionFillBrush(
     const cur = readPixel(ctx.buffer, pt.x, pt.y);
     const next =
       opacity >= 0.999 && fgColor.a === 255 ? fgColor : blendSourceOver(cur, fgColor, opacity);
-    if (recordPixelWrite(ctx.buffer, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
+    if (recordPixelWrite(ctx, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
       mutated = true;
     }
   }
@@ -1018,7 +1064,7 @@ export function applyReplaceColorBrush(
       a: cur.a,
     };
 
-    if (recordPixelWrite(ctx.buffer, pt.y * SKIN_WIDTH + pt.x, mixed, changeMap)) {
+    if (recordPixelWrite(ctx, pt.y * SKIN_WIDTH + pt.x, mixed, changeMap)) {
       mutated = true;
     }
   }
@@ -1137,7 +1183,7 @@ export function applyGradientBrush(
           effOp >= 0.999 && gradColor.a === 255
             ? gradColor
             : blendSourceOver(cur, { ...gradColor, a: 255 }, effOp);
-        if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+        if (recordPixelWrite(ctx, idx, next, changeMap)) {
           mutated = true;
         }
       }
@@ -1234,7 +1280,7 @@ export function applySmudgeBrush(
         if (!isPixelAllowed(mp.x, mp.y, ctx)) continue;
         if (
           recordPixelWrite(
-            ctx.buffer,
+            ctx,
             mp.y * SKIN_WIDTH + mp.x,
             { r: nextR, g: nextG, b: nextB, a: nextA },
             changeMap,
@@ -1299,7 +1345,7 @@ export function applyNoiseBrush(
           ? noisy
           : blendSourceOver(cur, noisy, opacity);
 
-    if (recordPixelWrite(ctx.buffer, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
+    if (recordPixelWrite(ctx, pt.y * SKIN_WIDTH + pt.x, next, changeMap)) {
       mutated = true;
     }
   }
@@ -1340,7 +1386,10 @@ export function getBrushPreviewPixels(
   cx: number,
   cy: number,
   settings: ToolSettings,
-  ctx: Pick<PaintContext, 'format' | 'model' | 'layer' | 'mirror' | 'selection' | 'bodyPartRestriction'>,
+  ctx: Pick<
+    PaintContext,
+    'format' | 'model' | 'layer' | 'mirror' | 'selection' | 'bodyPartRestriction' | 'drawMask'
+  >,
   clipRect?: RegionRect,
   face?: FaceId,
 ): Array<{ x: number; y: number; weight: number }> {

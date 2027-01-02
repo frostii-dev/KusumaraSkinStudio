@@ -31,7 +31,7 @@ import { getPixel } from '../engine/SkinTexture';
 import { BrushStrokeSession } from '../engine/brushStrokeRunner';
 import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import { TOOLS_3D, isToolSupportedIn3D } from '../engine/workspaceTools';
-import { countVisibleParts } from '../engine/partVisibility';
+import { countVisibleParts, getAnyLayerVisibility } from '../engine/partVisibility';
 import { DEFAULT_POSE_ID } from '../engine/poses';
 import {
   checkSelectedLayerEditable,
@@ -43,14 +43,17 @@ import {
   useSkinStore,
 } from '../stores/skinStore';
 import { colorPreviewBus } from '../engine/colorPreviewBus';
+import { getDrawConstraintMask } from '../engine/drawConstraint';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
+import { useViewportAppearanceStore } from '../stores/viewportAppearanceStore';
 import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/skin';
 import { cn } from '../lib/utils';
 import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { PaneColorPickerButton } from './PaneColorPickerButton';
+import { backgroundPreviewBus } from '../engine/backgroundPreviewBus';
 import { BrushSettingsPanel } from './BrushSettingsPanel';
 import { PoseSelector } from './PoseSelector';
 import { PartsVisibilityPanel } from './PartsVisibilityPanel';
@@ -245,7 +248,8 @@ export const SkinViewport: React.FC = () => {
 
   const activePane = useEditorStore((s) => s.activePane);
   const viewport = useEditorStore((s) => s.viewport);
-  const partVisibility = useEditorStore((s) => s.partVisibility);
+  const grid3d = useViewportAppearanceStore((s) => s.grid3d);
+  const partLayerVisibility = useEditorStore((s) => s.partLayerVisibility);
   const lighting = useEditorStore((s) => s.lighting);
   const cameraRequest = useEditorStore((s) => s.cameraRequest);
   const zoom3dRequest = useEditorStore((s) => s.zoom3dRequest);
@@ -274,7 +278,7 @@ export const SkinViewport: React.FC = () => {
         ? getOfficialCapeById(equippedCapeId)?.name ?? null
         : null;
 
-  const visiblePartsCount = countVisibleParts(partVisibility);
+  const visiblePartsCount = countVisibleParts(getAnyLayerVisibility(partLayerVisibility));
   const activeCap3d = TOOL_CAPABILITIES[activeTool3d];
   const isDefaultPose = viewport.pose === DEFAULT_POSE_ID;
   const activeAnimMeta =
@@ -304,7 +308,8 @@ export const SkinViewport: React.FC = () => {
     );
     renderer.updateLighting(editorState.lighting);
     renderer.updateViewportSettings(editorState.viewport, skinState.activeUvRegion);
-    renderer.setPartVisibility(editorState.partVisibility);
+    renderer.setGrid3dAppearance(useViewportAppearanceStore.getState().grid3d);
+    renderer.setPartVisibility(editorState.partLayerVisibility);
     renderer.setAnimationState(
       editorState.animationMode,
       editorState.animationPlaying,
@@ -372,7 +377,7 @@ export const SkinViewport: React.FC = () => {
     rendererRef.current?.setCloneSourceMarker(
       activeTool3d === 'clone' || clonePickingPane === '3d' ? cloneSource : null,
     );
-  }, [cloneSource, activeTool3d, clonePickingPane, model, format, layers, partVisibility]);
+  }, [cloneSource, activeTool3d, clonePickingPane, model, format, layers, partLayerVisibility]);
 
   // Sync lighting settings
   useEffect(() => {
@@ -389,11 +394,32 @@ export const SkinViewport: React.FC = () => {
     }
   }, [viewport, activeUvRegion]);
 
+  // 3D grid appearance: uniforms only, so it never rebuilds the character or textures
+  useEffect(() => {
+    rendererRef.current?.setGrid3dAppearance(grid3d);
+  }, [grid3d]);
+
+  // Transient custom-background drag preview: recolor the scene directly, no store writes
+  useEffect(() => {
+    return backgroundPreviewBus.subscribe((hex) => {
+      const renderer = rendererRef.current;
+      if (!renderer) return;
+      if (hex) {
+        renderer.previewCustomBackground(hex);
+      } else {
+        renderer.updateViewportSettings(
+          useEditorStore.getState().viewport,
+          useSkinStore.getState().activeUvRegion,
+        );
+      }
+    });
+  }, []);
+
   // Sync independent body part visibility immediately
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
-    renderer.setPartVisibility(partVisibility);
+    renderer.setPartVisibility(partLayerVisibility);
     const snap = hoverSyncBus.getSnapshot();
     if (snap?.source === '2d') {
       const targets = snap.target ? [snap.target, ...snap.extraTargets] : [];
@@ -405,7 +431,7 @@ export const SkinViewport: React.FC = () => {
       });
       syncDomHoverAttrs(renderer.getDomElement(), snap, shown !== null);
     }
-  }, [partVisibility]);
+  }, [partLayerVisibility]);
 
   // Subscribe to synchronized 2D -> 3D hover targets (zero React re-renders)
   useEffect(() => {
@@ -503,7 +529,7 @@ export const SkinViewport: React.FC = () => {
     activeTool3d,
     model,
     format,
-    partVisibility,
+    partLayerVisibility,
   ]);
 
   // Refresh brush cursor immediately when tool, size, color, or active layer/part visibility changes while hovering
@@ -526,7 +552,7 @@ export const SkinViewport: React.FC = () => {
     activeUvRegion,
     selectedLayerId,
     isolatedLayerId,
-    partVisibility,
+    partLayerVisibility,
     viewport.interactionMode,
   ]);
 
@@ -822,6 +848,7 @@ export const SkinViewport: React.FC = () => {
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, skinState.activeUvRegion, editorState.activeBodyPart),
         },
         changeMap: new Map(),
         cloneSource: toolState.cloneSource,
@@ -1046,7 +1073,7 @@ export const SkinViewport: React.FC = () => {
         turntable: ed.turntable,
         animationMode: ed.animationMode,
         animationPlaying: ed.animationPlaying,
-        partVisibility: ed.partVisibility,
+        partVisibility: getAnyLayerVisibility(ed.partLayerVisibility),
         sampleHex,
         equippedCapeName:
           ed.equippedCapeId === 'custom' && ed.customCape

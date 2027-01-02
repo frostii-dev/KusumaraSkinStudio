@@ -57,6 +57,7 @@ import {
   getBrushPreviewPixels,
   rasterizeFreehandSelection,
 } from '../engine/advancedBrushes';
+import { ellipseSelectionFromRect, magicWandSelection } from '../engine/selectionOps';
 import { BrushStrokeSession, runGradientBrushCommit } from '../engine/brushStrokeRunner';
 import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import {
@@ -74,6 +75,7 @@ import {
   useSkinStore,
 } from '../stores/skinStore';
 import { colorPreviewBus } from '../engine/colorPreviewBus';
+import { getDrawConstraintMask } from '../engine/drawConstraint';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { BodyPartId, PixelChange, SelectionRect, ToolId } from '../types/skin';
@@ -115,6 +117,15 @@ import {
   buildToolButtonContextMenu,
 } from '../engine/contextMenuBuilders';
 import { isRightDragExceeded } from '../engine/contextMenuRegistry';
+import {
+  BACKGROUND_GRID_STEP_TEXELS,
+  applyCheckerContrast,
+  checkerTilePixels,
+  grid2dRenderStyle,
+  withAlpha,
+} from '../engine/viewportAppearance';
+import { useViewportAppearanceStore } from '../stores/viewportAppearanceStore';
+import { Appearance2dPopover } from './ViewportAppearancePanels';
 import { openContextMenuFromEvent, useContextMenuStore } from '../stores/contextMenuStore';
 import {
   hoverSyncBus,
@@ -212,6 +223,43 @@ function getTool2DIcon(key: string): React.ReactNode {
   }
 }
 
+// Accumulated vertical wheel distance (CSS px) required for one 2D zoom step.
+// A typical mouse notch is ~100px (Chrome) or 3 lines (Firefox, ~48px).
+const WHEEL_ZOOM_STEP_PX = 40;
+
+/**
+ * Checkerboard pattern cache. The pattern is rebuilt only when tile size or colours change,
+ * not on every redraw. Pattern colours are visual only; skin pixels are never touched.
+ */
+let checkerPatternCache: { key: string; ctx: CanvasRenderingContext2D; pattern: CanvasPattern } | null =
+  null;
+
+function getCheckerPattern(
+  ctx: CanvasRenderingContext2D,
+  tile: number,
+  light: string,
+  dark: string,
+): CanvasPattern | null {
+  const key = `${tile}|${light}|${dark}`;
+  if (checkerPatternCache && checkerPatternCache.key === key && checkerPatternCache.ctx === ctx) {
+    return checkerPatternCache.pattern;
+  }
+  const tileCanvas = document.createElement('canvas');
+  tileCanvas.width = tile * 2;
+  tileCanvas.height = tile * 2;
+  const tctx = tileCanvas.getContext('2d');
+  if (!tctx) return null;
+  tctx.fillStyle = dark;
+  tctx.fillRect(0, 0, tile * 2, tile * 2);
+  tctx.fillStyle = light;
+  tctx.fillRect(0, 0, tile, tile);
+  tctx.fillRect(tile, tile, tile, tile);
+  const pattern = ctx.createPattern(tileCanvas, 'repeat');
+  if (!pattern) return null;
+  checkerPatternCache = { key, ctx, pattern };
+  return pattern;
+}
+
 export const TextureEditor: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -306,6 +354,7 @@ export const TextureEditor: React.FC = () => {
   const mode2d = useEditorStore((s) => s.mode2d);
   const fit2dSeq = useEditorStore((s) => s.fit2dSeq);
   const showPixelGrid = useEditorStore((s) => s.showPixelGrid2d);
+  const appearance2d = useViewportAppearanceStore((s) => s.appearance2d);
   const showRegionOutlines = useEditorStore((s) => s.showRegionOutlines2d);
   const showRegionLabels = useEditorStore((s) => s.showRegionLabels2d);
   const activeBodyPart = useEditorStore((s) => s.activeBodyPart);
@@ -369,6 +418,31 @@ export const TextureEditor: React.FC = () => {
     setZoom2d(fitZoom);
     setPan({ x: 0, y: 0 });
   }, [fit2dSeq, texHeight, setZoom2d]);
+
+  // Wheel zoom. React attaches onWheel listeners as passive, so preventDefault() there
+  // is ignored and logs a console warning. A native listener with passive: false is
+  // required to suppress page scrolling/zoom while the pointer is over the 2D well.
+  // Only the vertical axis zooms; horizontal wheel and trackpad swipes pass through.
+  // Small deltas (trackpads) accumulate and step zoom once per WHEEL_ZOOM_STEP_PX.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let accumulated = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      const pxPerUnit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+      const dy = e.deltaY * pxPerUnit;
+      if (accumulated !== 0 && Math.sign(accumulated) !== Math.sign(dy)) accumulated = 0;
+      accumulated += dy;
+      if (Math.abs(accumulated) < WHEEL_ZOOM_STEP_PX) return;
+      const direction = accumulated < 0 ? 1 : -1;
+      accumulated = 0;
+      useEditorStore.getState().stepZoom2d(direction);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -439,17 +513,22 @@ export const TextureEditor: React.FC = () => {
     const scale = zoom * safeDpr;
     const activeRects = getSkinUVRects(model, format, activeUvRegion);
 
-    // 1px screen-space pixel grid (only when zoomed in enough to read individual texels)
-    if (showPixelGrid && zoom >= 4) {
+    // Pixel grid on exact texel boundaries. Visibility and strength follow the zoom level.
+    const gridStyle = grid2dRenderStyle(zoom, appearance2d.grid);
+    if (showPixelGrid && gridStyle.visible) {
+      const t = Math.max(1, Math.round(appearance2d.grid.thickness * safeDpr));
       octx.save();
-      octx.fillStyle = 'rgba(255, 255, 255, 0.065)';
+      octx.fillStyle = withAlpha(
+        appearance2d.grid.color,
+        appearance2d.grid.opacity * gridStyle.alphaScale,
+      );
       for (let x = 0; x <= w; x++) {
-        const gx = Math.max(0, Math.min(backingW - 1, Math.round(x * scale)));
-        octx.fillRect(gx, 0, 1, backingH);
+        const gx = Math.max(0, Math.min(backingW - t, Math.round(x * scale)));
+        octx.fillRect(gx, 0, t, backingH);
       }
       for (let y = 0; y <= h; y++) {
-        const gy = Math.max(0, Math.min(backingH - 1, Math.round(y * scale)));
-        octx.fillRect(0, gy, backingW, 1);
+        const gy = Math.max(0, Math.min(backingH - t, Math.round(y * scale)));
+        octx.fillRect(0, gy, backingW, t);
       }
       octx.restore();
     }
@@ -654,6 +733,7 @@ export const TextureEditor: React.FC = () => {
           mirror,
           selection,
           bodyPartRestriction: activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, model, format, previewLayer, activeBodyPart),
         },
         isSyncedFrom3d ? (syncState.faceRect ?? undefined) : undefined,
         isSyncedFrom3d ? syncState.target?.face : undefined,
@@ -837,6 +917,7 @@ export const TextureEditor: React.FC = () => {
     cloneSource,
     clonePickingPane,
     syncCoordReadout,
+    appearance2d,
   ]);
 
   const drawBaseCanvas = useCallback(() => {
@@ -859,13 +940,31 @@ export const TextureEditor: React.FC = () => {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Checkerboard background for true pixel transparency visualization
-    const tile = Math.max(4, Math.floor(zoom / 2));
-    for (let y = 0; y < canvas.height; y += tile) {
-      for (let x = 0; x < canvas.width; x += tile) {
-        const light = (Math.floor(x / tile) + Math.floor(y / tile)) % 2 === 0;
-        ctx.fillStyle = light ? '#232830' : '#1b1f26';
-        ctx.fillRect(x, y, tile, tile);
+    // Backdrop behind transparent pixels: checkerboard (cached pattern) or solid colour
+    const ap = appearance2d;
+    if (ap.checker.enabled) {
+      const tile = checkerTilePixels(ap.checker, zoom, dpr);
+      const pattern = getCheckerPattern(
+        ctx,
+        tile,
+        applyCheckerContrast(ap.checker.light, ap.checker.contrast),
+        applyCheckerContrast(ap.checker.dark, ap.checker.contrast),
+      );
+      ctx.fillStyle = pattern ?? ap.background;
+    } else {
+      ctx.fillStyle = ap.background;
+    }
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Optional background grid: faint lines every 8 texels, drawn under the texture
+    if (ap.backgroundGrid) {
+      const step = BACKGROUND_GRID_STEP_TEXELS * zoom * (Number.isFinite(dpr) && dpr > 0 ? dpr : 1);
+      if (step >= 4) {
+        ctx.save();
+        ctx.fillStyle = withAlpha(ap.grid.color, 0.08);
+        for (let x = step; x < canvas.width; x += step) ctx.fillRect(Math.round(x), 0, 1, canvas.height);
+        for (let y = step; y < canvas.height; y += step) ctx.fillRect(0, Math.round(y), canvas.width, 1);
+        ctx.restore();
       }
     }
 
@@ -989,6 +1088,7 @@ export const TextureEditor: React.FC = () => {
         mirror,
         selection,
         bodyPartRestriction: activeBodyPart,
+        drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, model, format, activeUvRegion, activeBodyPart),
       };
       for (const p of pts) {
         const size = activeTool2d === 'line' ? toolSettings2d.brushSize : 1;
@@ -1015,6 +1115,8 @@ export const TextureEditor: React.FC = () => {
     activeTool2d,
     toolSettings2d,
     mirror,
+    appearance2d,
+    dpr,
   ]);
 
   const drawEditor = useCallback(() => {
@@ -1505,6 +1607,7 @@ export const TextureEditor: React.FC = () => {
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
         },
       );
       if (changes.length > 0) {
@@ -1531,6 +1634,27 @@ export const TextureEditor: React.FC = () => {
       draggingModeRef.current = 'shape';
       shapeStartRef.current = pt;
       setShapePreview({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
+      return;
+    }
+
+    if (activeTool === 'select' && toolState.settingsByTool.select.selectionShape === 'wand') {
+      // Magic Wand is a single click: select matching colors on the active layer
+      const wandSettings = toolState.settingsByTool.select;
+      const wandBuf = layerBuffers.get(skinState.selectedLayerId);
+      const wandSel = wandBuf
+        ? magicWandSelection(
+            wandBuf,
+            skinState.format,
+            pt.x,
+            pt.y,
+            wandSettings.wandTolerance,
+            wandSettings.wandContiguous,
+          )
+        : null;
+      const wandBefore = wandSettings.selectionCombine === 'replace' ? null : toolState.selection;
+      toolState.setSelection(
+        combineSelections(wandBefore, wandSel, wandSettings.selectionCombine, skinState.format),
+      );
       return;
     }
 
@@ -1609,6 +1733,7 @@ export const TextureEditor: React.FC = () => {
         mirror: toolState.mirror,
         selection: toolState.selection,
         bodyPartRestriction: editorState.activeBodyPart,
+        drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
       },
       changeMap: new Map(),
       cloneSource: toolState.cloneSource,
@@ -1733,12 +1858,16 @@ export const TextureEditor: React.FC = () => {
       } else {
         const x0 = shapeStartRef.current.x;
         const y0 = shapeStartRef.current.y;
-        const incoming: SelectionRect = {
+        const dragRect = {
           x: Math.min(x0, pt.x),
           y: Math.min(y0, pt.y),
           w: Math.abs(pt.x - x0) + 1,
           h: Math.abs(pt.y - y0) + 1,
         };
+        const incoming: SelectionRect | null =
+          selectSettings.selectionShape === 'ellipse'
+            ? ellipseSelectionFromRect(dragRect, skinState.format)
+            : dragRect;
         toolState.setSelection(
           combineSelections(
             selectBeforeRef.current,
@@ -1886,6 +2015,7 @@ export const TextureEditor: React.FC = () => {
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
         },
       );
       setShapePreview(null);
@@ -1918,6 +2048,7 @@ export const TextureEditor: React.FC = () => {
         mirror: toolState.mirror,
         selection: toolState.selection,
         bodyPartRestriction: editorState.activeBodyPart,
+        drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
       };
       const changeMap = new Map<number, PixelChange>();
       const color = hexToRgba(toolState.primaryColor, 255);
@@ -1975,11 +2106,6 @@ export const TextureEditor: React.FC = () => {
         );
       }
     }
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    stepZoom2d(e.deltaY < 0 ? 1 : -1);
   };
 
   const handleSelect2DTool = (item: Tool2DActionItem) => {
@@ -2218,7 +2344,7 @@ export const TextureEditor: React.FC = () => {
                           data-tool-2d={item.key}
                           onClick={() => handleSelect2DTool(item)}
                           onContextMenu={(e) => handle2dToolButtonContextMenu(e, item)}
-                          aria-label={`2D ${item.label} (${item.shortcut})`}
+                          aria-label={item.shortcut ? `2D ${item.label} (${item.shortcut})` : `2D ${item.label}`}
                           aria-pressed={active}
                           className={cn(
                             'flex h-6 w-[22px] items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
@@ -2470,6 +2596,7 @@ export const TextureEditor: React.FC = () => {
             </TooltipTrigger>
             <TooltipContent>Toggle 2D Pixel Grid</TooltipContent>
           </Tooltip>
+          <Appearance2dPopover />
 
           <Tooltip>
             <TooltipTrigger asChild>
@@ -2532,7 +2659,6 @@ export const TextureEditor: React.FC = () => {
       {/* Panning/Zoomable Canvas Well */}
       <div
         ref={containerRef}
-        onWheel={handleWheel}
         onPointerDown={handleWellPointerDown}
         onPointerMove={handleWellPointerMove}
         onPointerUp={handlePointerUp}

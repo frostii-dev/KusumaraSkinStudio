@@ -833,3 +833,53 @@ export function extractSelectionBoundarySegments(
   }
   return merged;
 }
+
+/**
+ * Counts the texels covered by a selection (rectangle or irregular mask),
+ * after clamping to the texture bounds. Returns 0 when nothing is selected.
+ */
+export function countSelectedPixels(selection: SelectionRect | null, format: SkinFormat): number {
+  if (!selection) return 0;
+  const clamped = clampSelectionToTexture(selection, format);
+  if (!clamped) return 0;
+  let count = 0;
+  for (let sy = clamped.y; sy < clamped.y + clamped.h; sy++) {
+    for (let sx = clamped.x; sx < clamped.x + clamped.w; sx++) {
+      const texIdx = sy * SKIN_WIDTH + sx;
+      if (selection.mask && selection.mask[texIdx] !== 1) continue;
+      count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Builds a full-texture RGBA buffer that contains only the selected pixels of
+ * `buffer`, each at its original texel index. Everything outside the selection
+ * is transparent (0,0,0,0). The source buffer is never modified.
+ * Returns null when the selection covers no texels.
+ */
+export function extractSelectionToBuffer(
+  format: SkinFormat,
+  buffer: Uint8ClampedArray,
+  selection: SelectionRect | null,
+): Uint8ClampedArray | null {
+  if (!selection) return null;
+  const clamped = clampSelectionToTexture(selection, format);
+  if (!clamped) return null;
+  const out = new Uint8ClampedArray(buffer.length);
+  let copied = 0;
+  for (let sy = clamped.y; sy < clamped.y + clamped.h; sy++) {
+    for (let sx = clamped.x; sx < clamped.x + clamped.w; sx++) {
+      const texIdx = sy * SKIN_WIDTH + sx;
+      if (selection.mask && selection.mask[texIdx] !== 1) continue;
+      const i = texIdx * 4;
+      out[i] = buffer[i];
+      out[i + 1] = buffer[i + 1];
+      out[i + 2] = buffer[i + 2];
+      out[i + 3] = buffer[i + 3];
+      copied++;
+    }
+  }
+  return copied > 0 ? out : null;
+}

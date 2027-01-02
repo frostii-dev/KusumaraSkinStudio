@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from './ui/button';
+import { DRAW_CONSTRAINT_LABELS, type DrawConstraintMode } from '../engine/drawConstraint';
 import { Input } from './ui/input';
 import { CustomSelect } from './ui/select';
 import { Slider } from './ui/slider';
@@ -48,6 +49,12 @@ import type {
   WorkspacePaneId,
 } from '../types/skin';
 import { cn } from '../lib/utils';
+import {
+  CHECKER_PRESET_IDS,
+  CHECKER_PRESETS,
+  isCheckerPattern,
+  type CheckerPatternId,
+} from '../engine/checkerPatterns';
 
 const BLEND_MODES: Array<{ id: BlendBrushMode; label: string }> = [
   { id: 'normal', label: 'Normal' },
@@ -163,6 +170,92 @@ const PillButton: React.FC<{
   </Button>
 );
 
+const DRAW_CONSTRAINT_OPTIONS: Array<{
+  id: DrawConstraintMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'unrestricted',
+    label: 'Off',
+    description: 'Draw anywhere on the texture, including unused areas.',
+  },
+  {
+    id: 'skin-regions',
+    label: 'Skin Regions',
+    description:
+      'Only pixels inside the recognized Minecraft UV regions can change. Classic and slim layouts are handled automatically.',
+  },
+  {
+    id: 'uv-region',
+    label: 'Current UV Part',
+    description:
+      'Only the body part chosen in the UV part selector can change. Select a part to enable this mode.',
+  },
+];
+
+/** Constrain Drawing to Skin Area: writes are blocked at the pixel-write stage. */
+const DrawConstraintControl: React.FC<{
+  mode: DrawConstraintMode;
+  onChange: (mode: DrawConstraintMode) => void;
+  hasActivePart: boolean;
+}> = ({ mode, onChange, hasActivePart }) => {
+  const active = DRAW_CONSTRAINT_OPTIONS.find((o) => o.id === mode) ?? DRAW_CONSTRAINT_OPTIONS[0];
+  return (
+    <div className="space-y-1" data-testid="draw-constraint-control">
+      <div className="flex items-center justify-between text-[11px]">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="cursor-help text-[#8f98a6]">Constrain to Skin Area</span>
+          </TooltipTrigger>
+          <TooltipContent side="top">
+            <TooltipLabel label="Constrain Drawing to Skin Area" description={active.description} />
+          </TooltipContent>
+        </Tooltip>
+        <span
+          data-testid="draw-constraint-active"
+          className={
+            mode === 'unrestricted'
+              ? 'text-[10px] text-[#7b8594]'
+              : 'text-[10px] font-semibold text-[#bef264]'
+          }
+        >
+          {DRAW_CONSTRAINT_LABELS[mode]}
+          {mode === 'uv-region' && !hasActivePart ? ' (no part selected)' : ''}
+        </span>
+      </div>
+      <div className="grid grid-cols-3 gap-1" role="group" aria-label="Constrain drawing to skin area">
+        {DRAW_CONSTRAINT_OPTIONS.map((opt) => {
+          const disabled = opt.id === 'uv-region' && !hasActivePart;
+          return (
+            <Tooltip key={opt.id}>
+              <TooltipTrigger asChild>
+                <span className="block">
+                  <PillButton
+                    active={mode === opt.id}
+                    onClick={() => {
+                      if (!disabled) onChange(opt.id);
+                    }}
+                    ariaLabel={`Constrain drawing: ${opt.label}`}
+                  >
+                    {opt.label}
+                  </PillButton>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel
+                  label={opt.label}
+                  description={disabled ? 'Select a UV part first' : opt.description}
+                />
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export const BrushSettingsPanel: React.FC<{
   pane: WorkspacePaneId;
   tool: ToolId;
@@ -173,6 +266,9 @@ export const BrushSettingsPanel: React.FC<{
   const settings = useToolStore((s) => s.settingsByTool[tool]);
   const mirror = useToolStore((s) => s.mirror);
   const selection = useToolStore((s) => s.selection);
+  const drawConstraint = useToolStore((s) => s.drawConstraint);
+  const setDrawConstraint = useToolStore((s) => s.setDrawConstraint);
+  const activeBodyPart = useEditorStore((s) => s.activeBodyPart);
   const cloneSource = useToolStore((s) => s.cloneSource);
   const clonePickingPane = useToolStore((s) => s.clonePickingPane);
   const brushPresets = useToolStore((s) => s.brushPresets);
@@ -238,6 +334,8 @@ export const BrushSettingsPanel: React.FC<{
   const setSelectionShape = useToolStore((s) => s.setSelectionShape);
   const setSelectionCombine = useToolStore((s) => s.setSelectionCombine);
   const setReplaceTolerance = useToolStore((s) => s.setReplaceTolerance);
+  const setWandTolerance = useToolStore((s) => s.setWandTolerance);
+  const setWandContiguous = useToolStore((s) => s.setWandContiguous);
   const setReplaceBodyPartOnly = useToolStore((s) => s.setReplaceBodyPartOnly);
   const setGradientType = useToolStore((s) => s.setGradientType);
   const setGradientColorMode = useToolStore((s) => s.setGradientColorMode);
@@ -268,6 +366,10 @@ export const BrushSettingsPanel: React.FC<{
   const texturePreviewGrid = useMemo(() => {
     if (settings.texturePattern === 'custom') {
       return { size: 5, weights: settings.textureCustomMatrix };
+    }
+    if (isCheckerPattern(settings.texturePattern)) {
+      const preset = CHECKER_PRESETS[settings.texturePattern];
+      return { size: preset.size, weights: Array.from(preset.tile) };
     }
     return BUILTIN_TEXTURE_PATTERNS[settings.texturePattern];
   }, [settings.texturePattern, settings.textureCustomMatrix]);
@@ -308,6 +410,15 @@ export const BrushSettingsPanel: React.FC<{
   return (
     <div className="space-y-2.5" data-brush-settings-panel={pane}>
       <p className="text-[10px] leading-snug text-[#7b8594]">{cap.description}</p>
+
+      {/* Drawing constraint: limit pixel writes to skin UV regions */}
+      {(cap.hasOpacity || cap.hasSize) && (
+        <DrawConstraintControl
+          mode={drawConstraint}
+          onChange={setDrawConstraint}
+          hasActivePart={Boolean(activeBodyPart)}
+        />
+      )}
 
       {/* Common Size */}
       {cap.hasSize && (
@@ -592,6 +703,48 @@ export const BrushSettingsPanel: React.FC<{
         <div className="space-y-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 space-y-1.5">
+              <span className="block text-[11px] text-[#8f98a6]">Checkerboard</span>
+              <div className="grid grid-cols-3 gap-1" role="group" aria-label="Checkerboard presets">
+                {CHECKER_PRESET_IDS.map((id: CheckerPatternId) => {
+                  const preset = CHECKER_PRESETS[id];
+                  const selected = settings.texturePattern === id;
+                  const cell = 32 / preset.size;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`${preset.label} pattern`}
+                      title={`${preset.label}: ${preset.size}×${preset.size} pixel tile`}
+                      onClick={() => setTexturePattern(id)}
+                      className={cn(
+                        'flex flex-col items-center gap-1 rounded-none border p-1 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                        selected
+                          ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                          : 'border-[#2b303a] bg-[#14171c] text-[#98a2b1] font-medium hover:border-[#3e4654] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="grid border border-[#2b303a] bg-[#0f1216]"
+                        style={{
+                          gridTemplateColumns: `repeat(${preset.size}, ${cell}px)`,
+                          width: 32,
+                          height: 32,
+                        }}
+                      >
+                        {Array.from(preset.tile).map((w, i) => (
+                          <span
+                            key={i}
+                            style={{ backgroundColor: w ? (selected ? '#a3e635' : '#64748b') : 'transparent' }}
+                          />
+                        ))}
+                      </span>
+                      <span>{preset.size}×{preset.size}</span>
+                    </button>
+                  );
+                })}
+              </div>
               <span className="block text-[11px] text-[#8f98a6]">Pattern Motif</span>
               <div className="grid grid-cols-2 gap-1" role="group" aria-label="Pattern motif">
                 {TEXTURE_PATTERNS.map((t) => (
@@ -739,6 +892,7 @@ export const BrushSettingsPanel: React.FC<{
             )}
           </div>
 
+          {!isCheckerPattern(settings.texturePattern) && (
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-[#8f98a6]">Pattern Scale</span>
@@ -755,6 +909,7 @@ export const BrushSettingsPanel: React.FC<{
               onValueChange={([v]) => setTextureScale(v)}
             />
           </div>
+          )}
 
           {settings.texturePattern === 'custom' && !settings.textureCustomStamp && (
             <div className="space-y-1">
@@ -1263,6 +1418,18 @@ export const BrushSettingsPanel: React.FC<{
               >
                 Freehand
               </PillButton>
+              <PillButton
+                active={settings.selectionShape === 'ellipse'}
+                onClick={() => setSelectionShape('ellipse')}
+              >
+                Ellipse
+              </PillButton>
+              <PillButton
+                active={settings.selectionShape === 'wand'}
+                onClick={() => setSelectionShape('wand')}
+              >
+                Magic Wand
+              </PillButton>
             </div>
           </div>
 
@@ -1289,6 +1456,44 @@ export const BrushSettingsPanel: React.FC<{
               </PillButton>
             </div>
           </div>
+
+          {settings.selectionShape === 'wand' && (
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#8f98a6]">Color Tolerance</span>
+                  <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                    {settings.wandTolerance}%
+                  </span>
+                </div>
+                <Slider
+                  value={[settings.wandTolerance]}
+                  min={0}
+                  max={100}
+                  step={1}
+                  aria-label="Magic wand color tolerance"
+                  onValueChange={([v]) => setWandTolerance(v)}
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="block text-[11px] text-[#8f98a6]">Region</span>
+                <div className="grid grid-cols-2 gap-1" role="group" aria-label="Magic wand region">
+                  <PillButton
+                    active={settings.wandContiguous}
+                    onClick={() => setWandContiguous(true)}
+                  >
+                    Contiguous
+                  </PillButton>
+                  <PillButton
+                    active={!settings.wandContiguous}
+                    onClick={() => setWandContiguous(false)}
+                  >
+                    All matching
+                  </PillButton>
+                </div>
+              </div>
+            </div>
+          )}
 
           {selection && (
             <div className="space-y-1.5 rounded-none border border-[#2b303a] bg-[#121417] px-2 py-1.5">
