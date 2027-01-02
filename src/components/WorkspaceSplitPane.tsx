@@ -33,28 +33,25 @@ function useMediaQuery(query: string): boolean {
 
 // The separator is a 2px line, so the pane toolbars meet it with no gap. The
 // grab area is a transparent pseudo-element that overhangs both panes (it does
-// not take up layout space), and the grip is centred on the line.
+// not take up layout space), and the hit area extends beyond the line.
 const SEPARATOR_BASE =
   'relative z-10 flex-none touch-none select-none bg-[#2b303a] transition-colors duration-150 ease-out ' +
-  'before:absolute before:content-[""] after:absolute after:content-[""] ' +
-  'after:left-1/2 after:top-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:bg-[#3a414e] after:transition-colors after:duration-150 ' +
+  'before:absolute before:content-[""] ' +
   'focus-visible:outline-none ' +
-  // Hover: slightly brighter line and grip.
-  'data-[separator=hover]:bg-[#3e4654] data-[separator=hover]:after:bg-[#5b6577] ' +
+  // Hover: slightly brighter line.
+  'data-[separator=hover]:bg-[#3e4654] ' +
   // Keyboard focus: lime line so the focused divider is visible.
-  'data-[separator=focus]:bg-[#84cc16]/70 data-[separator=focus]:after:bg-[#a3e635] ' +
-  // Dragging: accent-coloured line and grip.
-  'data-[separator=active]:bg-[#84cc16] data-[separator=active]:after:bg-[#a3e635]';
+  'data-[separator=focus]:bg-[#84cc16]/70 ' +
+  // Dragging: accent-coloured line.
+  'data-[separator=active]:bg-[#84cc16]';
 
 const SEPARATOR_HORIZONTAL =
   'h-full w-0.5 cursor-col-resize ' +
-  'before:inset-y-0 before:-inset-x-[5px] ' +
-  'after:h-12 after:w-[3px]';
+  'before:inset-y-0 before:-inset-x-[5px]';
 
 const SEPARATOR_VERTICAL =
   'h-0.5 w-full cursor-row-resize ' +
-  'before:inset-x-0 before:-inset-y-[5px] ' +
-  'after:h-[3px] after:w-12';
+  'before:inset-x-0 before:-inset-y-[5px]';
 
 type PhonePane = 'viewport' | 'texture';
 
