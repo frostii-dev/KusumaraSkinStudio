@@ -523,3 +523,27 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 - **Vite dev server**: `vite.config.ts` sets `server.allowedHosts: ['.e2b.app']` so the sandbox live-preview host isn't rejected with HTTP 403. Leave this in place; remove it only if the preview host changes.
 - **Verification**: there is no automated layout test. Layout was verified in headless Chromium with Playwright at 390, 820, 1100, 1440, and 1920px, checking pane percentages after drags, horizontal overflow (`document.documentElement.scrollWidth === innerWidth`), tab switching, canvas survival, and toolbar edge alignment. Run `npx tsc --noEmit`, `npx vite build`, and `npx --yes tsx --test src/engine/*.test.ts` after layout changes.
 - **Known gaps** (not yet implemented): toolbar icon buttons remain 24px (below the 44px touch guideline); on phones the top toolbar's right-hand controls (Split/3D/2D, Layers, Export) need a sideways scroll to reach; dialogs, popovers, and context menus have not been audited at phone width; the split ratio is not restored after a single-pane layout.
+
+---
+
+## Build Configuration & Code Splitting (`vite.config.ts`, `src/App.tsx`, `src/hooks/useMountOnce.ts`)
+
+1. **Native config loader**: `vite.config.ts` uses `import.meta.dirname` (not `__dirname`) for every path, so Vite's `configLoader: 'native'` warning does not appear. Do not reintroduce `__dirname`, `require`, or other CommonJS globals, and do not set `VITE_CONFIG_NATIVE_IGNORE_WARNING`.
+2. **Vendor chunks** (`build.rolldownOptions.output.codeSplitting.groups`): `vendor-react` (`react`, `react-dom`, `scheduler`) and `vendor-ui` (`@radix-ui`, `@floating-ui`, `react-remove-scroll`, `react-resizable-panels`, `lucide-react`, `class-variance-authority`, `clsx`, `tailwind-merge`). Without these groups the entry chunk stays above 500 kB.
+3. **3D viewport is lazy**: `App.tsx` loads `SkinViewport` with `React.lazy` inside a `Suspense` boundary (`ViewportLoading` fallback). Three.js is imported only by `src/engine/SkinRenderer.ts` and `src/engine/capeTextureCache.ts`, so it ends up in the `SkinViewport-*.js` chunk. The 2D editor renders without waiting for it. Do not add static imports of `SkinRenderer` or `three` to modules that load with the shell.
+4. **Dialogs load on first open**: `ImportSkinDialog`, `ExportDialog`, `CapeGalleryDialog`, `RecentProjectsDialog`, and `ColorAdjustDialog` are lazy. Each is mounted through `useMountOnce(open)`, which mounts it on first open and keeps it mounted afterwards, so its internal state survives close and reopen. `NewSkinDialog`, `RecoveryDialog`, `SaveProjectAsDialog`, `UnsavedChangesDialog`, and Toolbar's `HelpDialog`/`AboutDialog` are still eager.
+5. **Base path**: the production build prefixes every chunk URL with `/KusumaraSkinStudio/`. Lazy chunks were checked in `vite preview` under that base path.
+
+**Measured results (`bun run build`):**
+
+| Output | Before | After |
+| --- | --- | --- |
+| Entry JS (`index-*.js`) | 1,704.47 kB (468.42 kB gzip) | 423.01 kB (111.52 kB gzip) |
+| `SkinViewport-*.js` (3D, lazy) | — | 676.57 kB (167.21 kB gzip) |
+| `vendor-react-*.js` | — | 217.54 kB (68.03 kB gzip) |
+| `vendor-ui-*.js` | — | 288.92 kB (92.12 kB gzip) |
+| CSS | 61.98 kB | 61.98 kB |
+
+**Remaining warning**: Vite still reports one chunk above 500 kB, the lazy 3D chunk. Nearly all of Three.js is included because the renderer uses most of `three.core.js`, so it cannot be split further. Do not raise `build.chunkSizeWarningLimit` to hide it.
+
+**Verification notes**: `npx tsc --noEmit` (the `lint` script) and the 167 engine tests pass. The production build (served under the base path) and the dev server both load the 3D viewport, the 2D editor, and the layer panel with no runtime errors. Import a PNG through the lazy Import dialog, then export a PNG through the lazy Export dialog. Split-pane dragging and view switching still work. The only failed request in the sandbox is the Google Fonts stylesheet, which the sandbox cannot reach.

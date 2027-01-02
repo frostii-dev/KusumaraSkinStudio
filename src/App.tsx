@@ -1,18 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Toolbar } from './components/Toolbar';
-import { SkinViewport } from './components/SkinViewport';
 import { TextureEditor } from './components/TextureEditor';
 import { LayerPanel } from './components/LayerPanel';
 import { WorkspaceSplitPane } from './components/WorkspaceSplitPane';
 import { NewSkinDialog } from './components/NewSkinDialog';
-import { ImportSkinDialog } from './components/ImportSkinDialog';
-import { ExportDialog } from './components/ExportDialog';
 import { SaveProjectAsDialog } from './components/SaveProjectAsDialog';
 import { UnsavedChangesDialog } from './components/UnsavedChangesDialog';
-import { RecentProjectsDialog } from './components/RecentProjectsDialog';
-import { ColorAdjustDialog } from './components/ColorAdjustDialog';
 import { RecoveryDialog } from './components/RecoveryDialog';
-import { CapeGalleryDialog } from './components/CapeGalleryDialog';
 import { TooltipProvider } from './components/ui/tooltip';
 import { StudioContextMenu } from './components/StudioContextMenu';
 import { shouldAllowNativeContextMenu } from './engine/contextMenuRegistry';
@@ -32,7 +26,39 @@ import { getSkinHeight } from './engine/SkinTexture';
 import { useEditorStore } from './stores/editorStore';
 import { getCompositeBuffer, useSkinStore } from './stores/skinStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useMountOnce } from './hooks/useMountOnce';
 import { cn } from './lib/utils';
+
+// The 3D viewport pulls in Three.js (the largest dependency). It is split into its
+// own chunk so the 2D editor and the rest of the shell render without waiting for it.
+const SkinViewport = lazy(() =>
+  import('./components/SkinViewport').then((m) => ({ default: m.SkinViewport })),
+);
+
+// Dialogs are code-split. Each is loaded the first time it opens (see useMountOnce).
+const ImportSkinDialog = lazy(() =>
+  import('./components/ImportSkinDialog').then((m) => ({ default: m.ImportSkinDialog })),
+);
+const ExportDialog = lazy(() =>
+  import('./components/ExportDialog').then((m) => ({ default: m.ExportDialog })),
+);
+const RecentProjectsDialog = lazy(() =>
+  import('./components/RecentProjectsDialog').then((m) => ({ default: m.RecentProjectsDialog })),
+);
+const ColorAdjustDialog = lazy(() =>
+  import('./components/ColorAdjustDialog').then((m) => ({ default: m.ColorAdjustDialog })),
+);
+const CapeGalleryDialog = lazy(() =>
+  import('./components/CapeGalleryDialog').then((m) => ({ default: m.CapeGalleryDialog })),
+);
+
+function ViewportLoading() {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-[#121417] text-[11px] text-[#687382]">
+      Loading 3D preview…
+    </div>
+  );
+}
 
 type PendingDiscardAction =
   | { kind: 'new-project' }
@@ -117,6 +143,14 @@ export default function App() {
   const showRecentProjectsDialog = useEditorStore((s) => s.showRecentProjectsDialog);
   const setShowRecentProjectsDialog = useEditorStore((s) => s.setShowRecentProjectsDialog);
   const showColorAdjustDialog = useEditorStore((s) => s.showColorAdjustDialog);
+  const showImportDialog = useEditorStore((s) => s.showImportDialog);
+  const showExportDialog = useEditorStore((s) => s.showExportDialog);
+  const showCapeGallery = useEditorStore((s) => s.showCapeGallery);
+  const importDialogMounted = useMountOnce(showImportDialog);
+  const exportDialogMounted = useMountOnce(showExportDialog);
+  const capeGalleryMounted = useMountOnce(showCapeGallery);
+  const recentProjectsMounted = useMountOnce(showRecentProjectsDialog);
+  const colorAdjustMounted = useMountOnce(showColorAdjustDialog);
   const setShowColorAdjustDialog = useEditorStore((s) => s.setShowColorAdjustDialog);
   const toast = useEditorStore((s) => s.toast);
   const showToast = useEditorStore((s) => s.showToast);
@@ -360,7 +394,11 @@ export default function App() {
         <main className="relative flex min-h-0 flex-1 flex-row overflow-hidden">
           <WorkspaceSplitPane
             layout={layout}
-            viewport={<SkinViewport />}
+            viewport={
+              <Suspense fallback={<ViewportLoading />}>
+                <SkinViewport />
+              </Suspense>
+            }
             texture={<TextureEditor />}
           />
 
@@ -385,19 +423,25 @@ export default function App() {
 
         {/* Studio Modals */}
         <NewSkinDialog />
-        <ImportSkinDialog />
-        <ExportDialog />
-        <RecentProjectsDialog
-          open={showRecentProjectsDialog}
-          currentProjectId={projectId}
-          onOpenChange={setShowRecentProjectsDialog}
-          onOpenProject={handleOpenRecentRecord}
-        />
-        <ColorAdjustDialog
-          open={showColorAdjustDialog}
-          onOpenChange={setShowColorAdjustDialog}
-        />
-        <CapeGalleryDialog />
+        <Suspense fallback={null}>
+          {importDialogMounted && <ImportSkinDialog />}
+          {exportDialogMounted && <ExportDialog />}
+          {recentProjectsMounted && (
+            <RecentProjectsDialog
+              open={showRecentProjectsDialog}
+              currentProjectId={projectId}
+              onOpenChange={setShowRecentProjectsDialog}
+              onOpenProject={handleOpenRecentRecord}
+            />
+          )}
+          {colorAdjustMounted && (
+            <ColorAdjustDialog
+              open={showColorAdjustDialog}
+              onOpenChange={setShowColorAdjustDialog}
+            />
+          )}
+          {capeGalleryMounted && <CapeGalleryDialog />}
+        </Suspense>
         <RecoveryDialog
           snapshot={recoverySnapshot}
           onRestore={(snap) => {
