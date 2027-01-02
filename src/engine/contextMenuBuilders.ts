@@ -865,7 +865,6 @@ export interface LayerRowMenuContext {
   onMoveUp: () => void;
   onMoveDown: () => void;
   onMergeDown: () => void;
-  onAdjustColors: () => void;
   onClearLayerPixels: () => void;
   onDeleteLayer: () => void;
 }
@@ -1054,14 +1053,6 @@ export function buildLayerRowContextMenu(ctx: LayerRowMenuContext): ContextMenuN
   if (!isAdj) {
     nodes.push(
       { kind: 'separator', id: 'layer-sep-px' },
-      {
-        kind: 'item',
-        id: 'layer-adjust-colors',
-        label: 'Adjust Colors…',
-        icon: 'sliders',
-        disabled: ctx.layer.locked,
-        onSelect: ctx.onAdjustColors,
-      },
       {
         kind: 'item',
         id: 'layer-clear-pixels',

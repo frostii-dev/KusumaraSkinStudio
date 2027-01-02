@@ -339,7 +339,6 @@ test('Layer mask, row, and empty-area builders differentiate targets cleanly', (
     onMoveUp: noop,
     onMoveDown: noop,
     onMergeDown: noop,
-    onAdjustColors: noop,
     onClearLayerPixels: noop,
     onDeleteLayer: noop,
   });
@@ -347,7 +346,7 @@ test('Layer mask, row, and empty-area builders differentiate targets cleanly', (
   assert.equal(findItem(rowMenuUnmasked, 'layer-mask-add-sel')?.disabled, true);
   assert.equal(findItem(rowMenuUnmasked, 'layer-move-up')?.disabled, true);
   assert.equal(findItem(rowMenuUnmasked, 'layer-move-down')?.disabled, false);
-  assert.ok(findItem(rowMenuUnmasked, 'layer-adjust-colors'));
+  assert.equal(findItem(rowMenuUnmasked, 'layer-adjust-colors'), undefined);
 
   const adjRowMenu = buildLayerRowContextMenu({
     layer: makeLayer({ id: 'adj-1', name: 'Recolor', type: 'adjustment', adjustmentType: 'recolor' }),
@@ -378,7 +377,6 @@ test('Layer mask, row, and empty-area builders differentiate targets cleanly', (
     onMoveUp: noop,
     onMoveDown: noop,
     onMergeDown: noop,
-    onAdjustColors: noop,
     onClearLayerPixels: noop,
     onDeleteLayer: noop,
   });

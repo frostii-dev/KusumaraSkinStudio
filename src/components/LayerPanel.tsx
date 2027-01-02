@@ -924,9 +924,6 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           if (canMoveDown) reorderLayers(layer.id, currentLayers[layerIdx - 1].id, 'below');
         },
         onMergeDown: () => requestMergeDown(layer),
-        onAdjustColors: () => {
-          if (!isAdj) openColorAdjustForLayer(layer.id);
-        },
         onClearLayerPixels: () => {
           selectLayer(layer.id);
           const res = clearSelectedLayer();
