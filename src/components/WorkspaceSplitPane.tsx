@@ -31,30 +31,29 @@ function useMediaQuery(query: string): boolean {
   );
 }
 
-// The separator itself is the hit area (12px wide/tall, so it is easy to grab
-// by finger). The visible line and grip are pseudo-elements centred inside it.
+// The separator is a 2px line, so the pane toolbars meet it with no gap. The
+// grab area is a transparent pseudo-element that overhangs both panes (it does
+// not take up layout space), and the grip is centred on the line.
 const SEPARATOR_BASE =
-  'relative z-10 flex-none touch-none select-none transition-colors duration-150 ease-out ' +
+  'relative z-10 flex-none touch-none select-none bg-[#2b303a] transition-colors duration-150 ease-out ' +
   'before:absolute before:content-[""] after:absolute after:content-[""] ' +
   'after:left-1/2 after:top-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:bg-[#3a414e] after:transition-colors after:duration-150 ' +
   'focus-visible:outline-none ' +
-  // Default: subtle 2px line.
-  'before:bg-[#2b303a] ' +
   // Hover: slightly brighter line and grip.
-  'data-[separator=hover]:before:bg-[#3e4654] data-[separator=hover]:after:bg-[#5b6577] ' +
+  'data-[separator=hover]:bg-[#3e4654] data-[separator=hover]:after:bg-[#5b6577] ' +
   // Keyboard focus: lime line so the focused divider is visible.
-  'data-[separator=focus]:before:bg-[#84cc16]/70 data-[separator=focus]:after:bg-[#a3e635] ' +
+  'data-[separator=focus]:bg-[#84cc16]/70 data-[separator=focus]:after:bg-[#a3e635] ' +
   // Dragging: accent-coloured line and grip.
-  'data-[separator=active]:before:bg-[#84cc16] data-[separator=active]:after:bg-[#a3e635]';
+  'data-[separator=active]:bg-[#84cc16] data-[separator=active]:after:bg-[#a3e635]';
 
 const SEPARATOR_HORIZONTAL =
-  'h-full w-3 cursor-col-resize ' +
-  'before:inset-y-0 before:left-1/2 before:w-0.5 before:-translate-x-1/2 ' +
+  'h-full w-0.5 cursor-col-resize ' +
+  'before:inset-y-0 before:-inset-x-[5px] ' +
   'after:h-12 after:w-[3px]';
 
 const SEPARATOR_VERTICAL =
-  'h-3 w-full cursor-row-resize ' +
-  'before:inset-x-0 before:top-1/2 before:h-0.5 before:-translate-y-1/2 ' +
+  'h-0.5 w-full cursor-row-resize ' +
+  'before:inset-x-0 before:-inset-y-[5px] ' +
   'after:h-[3px] after:w-12';
 
 type PhonePane = 'viewport' | 'texture';
