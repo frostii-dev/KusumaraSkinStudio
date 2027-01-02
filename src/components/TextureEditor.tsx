@@ -57,6 +57,7 @@ import {
   getBrushPreviewPixels,
   rasterizeFreehandSelection,
 } from '../engine/advancedBrushes';
+import { ellipseSelectionFromRect, magicWandSelection } from '../engine/selectionOps';
 import { BrushStrokeSession, runGradientBrushCommit } from '../engine/brushStrokeRunner';
 import { TOOL_CAPABILITIES } from '../engine/brushPresets';
 import {
@@ -1563,6 +1564,27 @@ export const TextureEditor: React.FC = () => {
       return;
     }
 
+    if (activeTool === 'select' && toolState.settingsByTool.select.selectionShape === 'wand') {
+      // Magic Wand is a single click: select matching colors on the active layer
+      const wandSettings = toolState.settingsByTool.select;
+      const wandBuf = layerBuffers.get(skinState.selectedLayerId);
+      const wandSel = wandBuf
+        ? magicWandSelection(
+            wandBuf,
+            skinState.format,
+            pt.x,
+            pt.y,
+            wandSettings.wandTolerance,
+            wandSettings.wandContiguous,
+          )
+        : null;
+      const wandBefore = wandSettings.selectionCombine === 'replace' ? null : toolState.selection;
+      toolState.setSelection(
+        combineSelections(wandBefore, wandSel, wandSettings.selectionCombine, skinState.format),
+      );
+      return;
+    }
+
     if (activeTool === 'select') {
       draggingModeRef.current = 'select';
       shapeStartRef.current = pt;
@@ -1762,12 +1784,16 @@ export const TextureEditor: React.FC = () => {
       } else {
         const x0 = shapeStartRef.current.x;
         const y0 = shapeStartRef.current.y;
-        const incoming: SelectionRect = {
+        const dragRect = {
           x: Math.min(x0, pt.x),
           y: Math.min(y0, pt.y),
           w: Math.abs(pt.x - x0) + 1,
           h: Math.abs(pt.y - y0) + 1,
         };
+        const incoming: SelectionRect | null =
+          selectSettings.selectionShape === 'ellipse'
+            ? ellipseSelectionFromRect(dragRect, skinState.format)
+            : dragRect;
         toolState.setSelection(
           combineSelections(
             selectBeforeRef.current,
@@ -2242,7 +2268,7 @@ export const TextureEditor: React.FC = () => {
                           data-tool-2d={item.key}
                           onClick={() => handleSelect2DTool(item)}
                           onContextMenu={(e) => handle2dToolButtonContextMenu(e, item)}
-                          aria-label={`2D ${item.label} (${item.shortcut})`}
+                          aria-label={item.shortcut ? `2D ${item.label} (${item.shortcut})` : `2D ${item.label}`}
                           aria-pressed={active}
                           className={cn(
                             'flex h-6 w-[22px] items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',

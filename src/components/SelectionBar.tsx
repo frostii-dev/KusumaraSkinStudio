@@ -3,6 +3,9 @@ import {
   Check,
   ClipboardCopy,
   ClipboardPaste,
+  Contrast,
+  Expand,
+  Shrink,
   FlipHorizontal2,
   FlipVertical2,
   RotateCcw,
@@ -24,6 +27,8 @@ import {
   enterSelectionTransform,
   pasteFromClipboard,
   resetSelectionTransform,
+  growActiveSelection,
+  invertActiveSelection,
   separateSelectionToNewLayer,
 } from '../engine/selectionWorkflow';
 import { useSkinStore } from '../stores/skinStore';
@@ -284,6 +289,63 @@ export const SelectionBar: React.FC = () => {
             </TooltipTrigger>
             <TooltipContent side="bottom">
               <TooltipLabel label="Clear Selected Pixels" shortcut="Del" />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-invert-btn"
+                onClick={() => invertActiveSelection()}
+                aria-label="Invert selection"
+              >
+                <Contrast className="h-3 w-3" />
+                <span>Invert</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel label="Invert Selection" description="Select everything outside the current selection" />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-grow-btn"
+                onClick={() => growActiveSelection(1)}
+                aria-label="Grow selection by one pixel"
+              >
+                <Expand className="h-3 w-3" />
+                <span>Grow</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel label="Grow Selection" description="Expand the selection by 1 pixel" />
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="selection-shrink-btn"
+                onClick={() => growActiveSelection(-1)}
+                aria-label="Shrink selection by one pixel"
+              >
+                <Shrink className="h-3 w-3" />
+                <span>Shrink</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipLabel label="Shrink Selection" description="Contract the selection by 1 pixel" />
             </TooltipContent>
           </Tooltip>
 

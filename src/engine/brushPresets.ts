@@ -368,6 +368,8 @@ export function createDefaultToolSettings(): ToolSettings {
 
     selectionShape: 'rect',
     selectionCombine: 'replace',
+    wandTolerance: 20,
+    wandContiguous: true,
 
     replaceTolerance: 18,
     replaceBodyPartOnly: false,
@@ -469,6 +471,8 @@ export function extractToolPresetSettings(
   if (cap.hasSelection) {
     out.selectionShape = settings.selectionShape;
     out.selectionCombine = settings.selectionCombine;
+    out.wandTolerance = settings.wandTolerance;
+    out.wandContiguous = settings.wandContiguous;
   }
   if (cap.hasReplaceColor) {
     out.replaceTolerance = settings.replaceTolerance;

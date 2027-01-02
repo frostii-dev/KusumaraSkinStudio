@@ -567,3 +567,15 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 - **History**: one `layer-add` entry labelled `Separate Selection to New Layer`. Undo removes the layer and restores the selection to the previous layer. Redo restores it with identical pixels.
 - **Store action**: `separateSelectionToNewLayer(sourceLayerId, pixels)` in `skinStore.ts` mirrors `duplicateLayer`, but takes the pixel buffer as an argument and does not copy the source mask.
 - **Tests**: `src/engine/separateSelection.test.ts` covers the store action, undo/redo, repeated operations, and the guards. `src/engine/selectionTransform.test.ts` covers extraction for rectangles, masks, edges, 64×32 skins, and empty selections. `separateSelection.test.ts` stubs `window.setTimeout` because `editorStore.showToast` needs it.
+
+---
+
+## Selection Tools: Ellipse, Magic Wand, Invert, Grow/Shrink (`src/engine/selectionOps.ts`)
+
+- **Shapes**: `SelectionShapeMode` is `'rect' | 'freehand' | 'ellipse' | 'wand'`. Ellipse and wand are items in the Selection tool group (`workspaceTools.ts`), next to Rectangle and Freehand. Items have no required shortcut now. `shortcut` is a display-only hint that is optional.
+- **Ellipse**: the drag path is the same as Rectangle. Preview and commit call `ellipseSelectionFromRect()`, which tests texel centers against the inscribed ellipse.
+- **Magic Wand**: a single click on the active layer's buffer calls `magicWandSelection()`. Distance is the largest per-channel RGBA difference. `wandTolerance` (0–100, default 20) maps onto 0–255. `wandContiguous` chooses a 4-connected flood fill or every matching texel. Settings live in `settingsByTool.select` and are set via `setWandTolerance` and `setWandContiguous`.
+- **Invert / Grow / Shrink**: `invertSelection()` and `growOrShrinkSelection()` run in `selectionWorkflow.ts` as `invertActiveSelection()` and `growActiveSelection(±1)`. Grow and shrink use a square structuring element, so corners stay square. Growing is clamped to the texture. Shrinking treats texels outside the texture as unselected, so edge selections erode from the edge. A shrink that would leave nothing keeps the selection and shows a toast.
+- **Mask representation**: every operation returns a normalized `SelectionRect` with a full-size mask, via `maskToSelectionRect()`, or `null` when empty. Inputs are never mutated. Selection changes are not recorded in history, which matches the existing selection behaviour.
+- **Not implemented yet**: feather (selection masks are binary, so feathering needs a soft-mask model), polygonal lasso, and saved or named selections.
+- **Tests**: `src/engine/selectionOps.test.ts` (11 tests).

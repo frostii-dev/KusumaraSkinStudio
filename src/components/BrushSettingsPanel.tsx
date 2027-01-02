@@ -238,6 +238,8 @@ export const BrushSettingsPanel: React.FC<{
   const setSelectionShape = useToolStore((s) => s.setSelectionShape);
   const setSelectionCombine = useToolStore((s) => s.setSelectionCombine);
   const setReplaceTolerance = useToolStore((s) => s.setReplaceTolerance);
+  const setWandTolerance = useToolStore((s) => s.setWandTolerance);
+  const setWandContiguous = useToolStore((s) => s.setWandContiguous);
   const setReplaceBodyPartOnly = useToolStore((s) => s.setReplaceBodyPartOnly);
   const setGradientType = useToolStore((s) => s.setGradientType);
   const setGradientColorMode = useToolStore((s) => s.setGradientColorMode);
@@ -1263,6 +1265,18 @@ export const BrushSettingsPanel: React.FC<{
               >
                 Freehand
               </PillButton>
+              <PillButton
+                active={settings.selectionShape === 'ellipse'}
+                onClick={() => setSelectionShape('ellipse')}
+              >
+                Ellipse
+              </PillButton>
+              <PillButton
+                active={settings.selectionShape === 'wand'}
+                onClick={() => setSelectionShape('wand')}
+              >
+                Magic Wand
+              </PillButton>
             </div>
           </div>
 
@@ -1289,6 +1303,44 @@ export const BrushSettingsPanel: React.FC<{
               </PillButton>
             </div>
           </div>
+
+          {settings.selectionShape === 'wand' && (
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#8f98a6]">Color Tolerance</span>
+                  <span className="font-[var(--font-mono)] tabular-nums text-[#e8ecf2]">
+                    {settings.wandTolerance}%
+                  </span>
+                </div>
+                <Slider
+                  value={[settings.wandTolerance]}
+                  min={0}
+                  max={100}
+                  step={1}
+                  aria-label="Magic wand color tolerance"
+                  onValueChange={([v]) => setWandTolerance(v)}
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="block text-[11px] text-[#8f98a6]">Region</span>
+                <div className="grid grid-cols-2 gap-1" role="group" aria-label="Magic wand region">
+                  <PillButton
+                    active={settings.wandContiguous}
+                    onClick={() => setWandContiguous(true)}
+                  >
+                    Contiguous
+                  </PillButton>
+                  <PillButton
+                    active={!settings.wandContiguous}
+                    onClick={() => setWandContiguous(false)}
+                  >
+                    All matching
+                  </PillButton>
+                </div>
+              </div>
+            </div>
+          )}
 
           {selection && (
             <div className="space-y-1.5 rounded-none border border-[#2b303a] bg-[#121417] px-2 py-1.5">

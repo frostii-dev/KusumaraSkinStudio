@@ -106,7 +106,7 @@ export type GradientType = 'linear' | 'radial';
 
 export type GradientColorMode = 'fgToBg' | 'fgToTransparent';
 
-export type SelectionShapeMode = 'rect' | 'freehand';
+export type SelectionShapeMode = 'rect' | 'freehand' | 'ellipse' | 'wand';
 
 export type SelectionCombineMode = 'replace' | 'add' | 'subtract';
 
@@ -521,6 +521,9 @@ export interface ToolSettings {
   // Selection & Fill brush
   selectionShape: SelectionShapeMode;
   selectionCombine: SelectionCombineMode;
+  // Magic Wand
+  wandTolerance: number;       // 0 to 100
+  wandContiguous: boolean;
 
   // Replace color brush
   replaceTolerance: number;     // 0 to 100

@@ -213,6 +213,8 @@ export interface ToolStoreState {
   setClipboard: (clipboard: SelectionClipboard | null) => void;
   setSelectionShape: (shape: SelectionShapeMode) => void;
   setSelectionCombine: (combine: SelectionCombineMode) => void;
+  setWandTolerance: (tolerance: number) => void;
+  setWandContiguous: (contiguous: boolean) => void;
 
   setReplaceTolerance: (tolerance: number) => void;
   setReplaceBodyPartOnly: (only: boolean) => void;
@@ -734,6 +736,18 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
   setSelectionCombine: (selectionCombine) =>
     set((s) => ({
       settingsByTool: patchToolInMap(s.settingsByTool, 'select', { selectionCombine }),
+    })),
+
+  setWandTolerance: (tolerance) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'select', {
+        wandTolerance: Math.max(0, Math.min(100, Math.round(tolerance))),
+      }),
+    })),
+
+  setWandContiguous: (wandContiguous) =>
+    set((s) => ({
+      settingsByTool: patchToolInMap(s.settingsByTool, 'select', { wandContiguous }),
     })),
 
   setReplaceTolerance: (tolerance) =>

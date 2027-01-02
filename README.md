@@ -10,6 +10,8 @@ The app runs entirely in the browser. There is no backend server.
 - Live 3D character preview (Classic and Slim models) with orbit, pan, and zoom
 - Painting tools, including pencil, brush, eraser, bucket fill, gradient, clone, and eyedropper
 - Selections with move, rotate, resize, flip, copy, cut, and paste
+- Rectangular, freehand, elliptical, and magic wand selections (contiguous or all matching colors), with invert, grow, and shrink
+- Separate a selection into a new layer
 - Layers with blend modes, opacity, visibility, locking, and reordering
 - Adjustment layers (Recolor, RGB Curves, Hue & Saturation) and layer masks
 - Undo and redo

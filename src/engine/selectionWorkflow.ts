@@ -7,6 +7,7 @@ import {
 } from '../stores/skinStore';
 import { useToolStore } from '../stores/toolStore';
 import { hexToRgba } from './colorUtils';
+import { growOrShrinkSelection, invertSelection } from './selectionOps';
 import { applyPixelsToBuffer } from './PaintingEngine';
 import { cloneBuffer, getSkinHeight, SKIN_WIDTH } from './SkinTexture';
 import type { PixelChange } from '../types/skin';
@@ -416,5 +417,32 @@ export function separateSelectionToNewLayer(): boolean {
     return false;
   }
   useEditorStore.getState().showToast('Separated selection to a new layer');
+  return true;
+}
+
+/** Inverts the current selection across the whole texture. */
+export function invertActiveSelection(): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession) return false;
+  const skin = useSkinStore.getState();
+  toolState.setSelection(invertSelection(toolState.selection, skin.format));
+  useEditorStore.getState().showToast('Selection inverted');
+  return true;
+}
+
+/**
+ * Grows (delta > 0) or shrinks (delta < 0) the current selection by one texel per call.
+ * A shrink that would leave nothing keeps the selection and shows a message.
+ */
+export function growActiveSelection(delta: number): boolean {
+  const toolState = useToolStore.getState();
+  if (toolState.transformSession || !toolState.selection) return false;
+  const skin = useSkinStore.getState();
+  const next = growOrShrinkSelection(toolState.selection, skin.format, delta);
+  if (!next) {
+    useEditorStore.getState().showToast('Selection would be empty');
+    return false;
+  }
+  toolState.setSelection(next);
   return true;
 }
