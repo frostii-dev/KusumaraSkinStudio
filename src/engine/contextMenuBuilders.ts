@@ -392,6 +392,8 @@ export interface Viewport3dMenuContext {
   animationPlaying: boolean;
   partVisibility: BodyPartVisibility;
   sampleHex: string | null;
+  equippedCapeName?: string | null;
+  capeAnimated?: boolean;
   onResetCamera: () => void;
   onFitCharacter: () => void;
   onResetViewAll: () => void;
@@ -409,6 +411,9 @@ export interface Viewport3dMenuContext {
   onShowAllParts: () => void;
   onHideAllParts: () => void;
   onSampleColor: () => void;
+  onOpenCapeGallery?: () => void;
+  onToggleCapeAnimated?: () => void;
+  onUnequipCape?: () => void;
 }
 
 const CAMERA_VIEWS: Array<{ id: CameraViewPreset; label: string }> = [
@@ -694,6 +699,48 @@ export function buildViewport3dContextMenu(ctx: Viewport3dMenuContext): ContextM
         })),
       ],
     },
+    ...(ctx.onOpenCapeGallery
+      ? ([
+          {
+            kind: 'submenu',
+            id: '3d-cape-sub',
+            label: ctx.equippedCapeName ? `Cape: ${ctx.equippedCapeName}` : 'Cape Preview',
+            icon: 'sparkles',
+            items: [
+              {
+                kind: 'item',
+                id: '3d-cape-gallery',
+                label: 'Cape Gallery…',
+                icon: 'sparkles',
+                onSelect: ctx.onOpenCapeGallery,
+              },
+              ...(ctx.onToggleCapeAnimated
+                ? ([
+                    {
+                      kind: 'item',
+                      id: '3d-cape-animated',
+                      label: 'Animated Cape Motion',
+                      checked: ctx.capeAnimated ?? true,
+                      onSelect: ctx.onToggleCapeAnimated,
+                    },
+                  ] satisfies ContextMenuNode[])
+                : []),
+              ...(ctx.equippedCapeName && ctx.onUnequipCape
+                ? ([
+                    { kind: 'separator', id: '3d-cape-sep' },
+                    {
+                      kind: 'item',
+                      id: '3d-cape-unequip',
+                      label: 'Unequip Cape',
+                      icon: 'close',
+                      onSelect: ctx.onUnequipCape,
+                    },
+                  ] satisfies ContextMenuNode[])
+                : []),
+            ],
+          },
+        ] satisfies ContextMenuNode[])
+      : []),
   );
 
   return normalizeContextMenuItems(nodes);

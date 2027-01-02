@@ -437,3 +437,25 @@ To cover distinct Minecraft skin detailing workflows without duplicating existin
 
 4. **Tests**:
    - `src/engine/contextMenu.test.ts` — tests `shouldAllowNativeContextMenu`, `isRightDragExceeded`, `resolveContextMenuPoint`, `normalizeContextMenuItems`, `activateContextMenuItem`, and all context menu builders across enabled/disabled, locked, mask-edit, selection, transform, and non-destructive 3D states.
+
+---
+
+## Minecraft Cape Gallery & 3D Preview (`src/engine/capeCatalog.ts`, `src/engine/capeValidation.ts`, `src/engine/capeGeometry.ts`, `src/engine/capeTextureCache.ts`, `src/components/CapeGalleryDialog.tsx`)
+
+1. **Official Cape Collection (`/public/capes/*.png`, `capeCatalog.ts`)**:
+   - Bundles **60 verified `64×32` official Minecraft cape textures** sourced from `textures.minecraft.net` via documented `minecraft.wiki` catalog records across 6 categories (**Events & Promos**, **Migration & Editions**, **Mojang & Studio Staff**, **Community & Contests**, **Personal & Special**, and **Holiday & Temporary**).
+   - Every entry stores name, category, year, release date, edition, description, verifiable source label/URL, Minecraft Wiki reference, texture hash, and base-path-safe relative `./capes/<id>.png` texture URL.
+   - `CapeGalleryDialog.tsx` offers live keyword search, category filters, instant click-to-equip cards rendering crisp `(1, 1, 10, 16)` nearest-neighbor front crops, and an inspector displaying front + `64×32` UV sheets and attribution metadata.
+
+2. **3D Cape Mesh, Pivot Clearance & Animation Kinematics (`capeGeometry.ts`, `SkinRenderer.ts`)**:
+   - Attaches a dedicated `10×16×1` pixel `capePivotGroup` / `capeMesh` to `upperBodyGroup` (`rotation.order = 'YXZ'`) at top-shoulder height `y = 12 * PX`, behind the back of both Base torso and active/inflated Outer jacket (`computeCapePivotZPx`), strictly excluded from `baseMeshes`/`outerMeshes` so `raycastPixel()` never paints or picks on capes.
+   - Uses official Minecraft Java Edition `64×32` box UVs (`getCapeThreeFaceUVCoords` & `getCapeBoxFaceUvCorners`) with `NearestFilter`, `SRGBColorSpace`, and `generateMipmaps = false`.
+   - `sampleCapeKinematics` computes natural backward pitch, breeze flutter, and run/walk swing across all 14 static poses and `idle`/`walk`/`run` cycles (`Animated` vs `Static` cape toggle) with dynamic leg/torso clearance (`computeCapeClearancePitchDeg`) while leaving `characterRoot.position.y` locked at `0.000000` during `idle`.
+
+3. **Custom PNG Cape Import & Preview Independence (`capeValidation.ts`, `capeTextureCache.ts`)**:
+   - `validateCapePngBytes` and `decodeCustomCapeFromFile` validate standard `64×32` and `2:1` HD PNGs (up to `1024×512`) while preserving alpha transparency and cleanly rejecting `64×64` player skin PNGs, non-PNG formats, and corrupted files before applying.
+   - `CapeTextureCache` caches decoded `THREE.DataTexture` instances with LRU eviction (`maxEntries = 32`), concurrent fetch deduplication, and full WebGL cleanup on disposal.
+   - Preview state lives exclusively in `useEditorStore` (`equippedCapeId`, `customCape`, `capeAnimated`, `showCapeGallery`) and never touches `useSkinStore` layers, pixels, `.kssp` archives, or exported skin PNGs.
+
+4. **Tests**:
+   - `src/engine/capeSystem.test.ts` — verifies all 60 catalog entries and `64×32` PNG files on disk, search/category filtering, PNG/dimension/skin rejection validation, `1×`/`2×` front-face crop extraction, cape UV & leg/torso clearance kinematics across poses/animations, `CapeTextureCache` LRU & disposal, 3D context menu integration, and 100% isolation from `useSkinStore` and exported composites.

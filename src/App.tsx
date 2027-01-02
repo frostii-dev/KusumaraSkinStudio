@@ -11,6 +11,7 @@ import { UnsavedChangesDialog } from './components/UnsavedChangesDialog';
 import { RecentProjectsDialog } from './components/RecentProjectsDialog';
 import { ColorAdjustDialog } from './components/ColorAdjustDialog';
 import { RecoveryDialog } from './components/RecoveryDialog';
+import { CapeGalleryDialog } from './components/CapeGalleryDialog';
 import { TooltipProvider } from './components/ui/tooltip';
 import { StudioContextMenu } from './components/StudioContextMenu';
 import { shouldAllowNativeContextMenu } from './engine/contextMenuRegistry';
@@ -412,6 +413,7 @@ export default function App() {
           open={showColorAdjustDialog}
           onOpenChange={setShowColorAdjustDialog}
         />
+        <CapeGalleryDialog />
         <RecoveryDialog
           snapshot={recoverySnapshot}
           onRestore={(snap) => {

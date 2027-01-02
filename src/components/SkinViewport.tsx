@@ -23,6 +23,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { ANIMATION_PRESETS, ANIMATION_SPEEDS } from '../engine/animations';
+import { getOfficialCapeById, type CustomCapeAsset } from '../engine/capeCatalog';
 import { SkinRenderer, type HoverCursorOptions, type PickResult } from '../engine/SkinRenderer';
 import { interpolate3DStroke, type Stroke3DSample } from '../engine/stroke3d';
 import { hexToRgba, rgbToHex } from '../engine/colorUtils';
@@ -252,6 +253,9 @@ export const SkinViewport: React.FC = () => {
   const animationPlaying = useEditorStore((s) => s.animationPlaying);
   const animationSpeed = useEditorStore((s) => s.animationSpeed);
   const turntable = useEditorStore((s) => s.turntable);
+  const equippedCapeId = useEditorStore((s) => s.equippedCapeId);
+  const customCape = useEditorStore((s) => s.customCape);
+  const capeAnimated = useEditorStore((s) => s.capeAnimated);
   const setActivePane = useEditorStore((s) => s.setActivePane);
   const setInteractionMode = useEditorStore((s) => s.setInteractionMode);
   const setPose = useEditorStore((s) => s.setPose);
@@ -259,8 +263,16 @@ export const SkinViewport: React.FC = () => {
   const toggleAnimationPlaying = useEditorStore((s) => s.toggleAnimationPlaying);
   const setAnimationSpeed = useEditorStore((s) => s.setAnimationSpeed);
   const toggleTurntable = useEditorStore((s) => s.toggleTurntable);
+  const setShowCapeGallery = useEditorStore((s) => s.setShowCapeGallery);
   const updateViewport = useEditorStore((s) => s.updateViewport);
   const requestCameraView = useEditorStore((s) => s.requestCameraView);
+
+  const equippedCapeName =
+    equippedCapeId === 'custom' && customCape
+      ? customCape.name
+      : equippedCapeId
+        ? getOfficialCapeById(equippedCapeId)?.name ?? null
+        : null;
 
   const visiblePartsCount = countVisibleParts(partVisibility);
   const activeCap3d = TOOL_CAPABILITIES[activeTool3d];
@@ -303,6 +315,33 @@ export const SkinViewport: React.FC = () => {
       toolState.activeTool3d === 'clone' || toolState.clonePickingPane === '3d'
         ? toolState.cloneSource
         : null,
+    );
+    const buildCapeConfig = (
+      capeId: string | null,
+      custom: CustomCapeAsset | null,
+    ): Parameters<SkinRenderer['setCapePreview']>[0] => {
+      if (capeId === 'custom' && custom) {
+        return {
+          kind: 'custom',
+          name: custom.name,
+          width: custom.width,
+          height: custom.height,
+          pixels: custom.pixels,
+        };
+      }
+      const official = capeId ? getOfficialCapeById(capeId) : undefined;
+      if (official) {
+        return {
+          kind: 'official',
+          capeId: official.id,
+          textureUrl: official.textureUrl,
+        };
+      }
+      return { kind: 'none' };
+    };
+    void renderer.setCapePreview(
+      buildCapeConfig(editorState.equippedCapeId, editorState.customCape),
+      editorState.capeAnimated,
     );
 
     return () => {
@@ -414,6 +453,41 @@ export const SkinViewport: React.FC = () => {
       turntable,
     );
   }, [animationMode, animationPlaying, animationSpeed, turntable]);
+
+  // Sync preview-only 3D cape texture (100% isolated from skin layers/exports)
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    let active = true;
+    const config: Parameters<SkinRenderer['setCapePreview']>[0] =
+      equippedCapeId === 'custom' && customCape
+        ? {
+            kind: 'custom',
+            name: customCape.name,
+            width: customCape.width,
+            height: customCape.height,
+            pixels: customCape.pixels,
+          }
+        : (() => {
+            const official = equippedCapeId ? getOfficialCapeById(equippedCapeId) : undefined;
+            return official
+              ? { kind: 'official', capeId: official.id, textureUrl: official.textureUrl }
+              : { kind: 'none' };
+          })();
+    void renderer
+      .setCapePreview(config, useEditorStore.getState().capeAnimated)
+      .catch(() => {
+        if (!active) return;
+        useEditorStore.getState().showToast('Failed to load cape preview texture', 'error');
+      });
+    return () => {
+      active = false;
+    };
+  }, [equippedCapeId, customCape]);
+
+  useEffect(() => {
+    rendererRef.current?.setCapeAnimated(capeAnimated);
+  }, [capeAnimated]);
 
   // Terminate any active 3D stroke if mode, tool, layer, model, format, or visibility changes mid-stroke
   const finishStrokeRef = useRef<() => void>(() => {});
@@ -974,6 +1048,13 @@ export const SkinViewport: React.FC = () => {
         animationPlaying: ed.animationPlaying,
         partVisibility: ed.partVisibility,
         sampleHex,
+        equippedCapeName:
+          ed.equippedCapeId === 'custom' && ed.customCape
+            ? ed.customCape.name
+            : ed.equippedCapeId
+              ? getOfficialCapeById(ed.equippedCapeId)?.name ?? null
+              : null,
+        capeAnimated: ed.capeAnimated,
         onResetCamera: () => ed.requestCameraView('default'),
         onFitCharacter: () => ed.requestCameraView('fit'),
         onResetViewAll: () => {
@@ -999,6 +1080,9 @@ export const SkinViewport: React.FC = () => {
           tool.setPrimaryColor(sampleHex, true);
           ed.showToast(`Sampled ${sampleHex.toUpperCase()}`);
         },
+        onOpenCapeGallery: () => ed.setShowCapeGallery(true),
+        onToggleCapeAnimated: () => ed.toggleCapeAnimated(),
+        onUnequipCape: () => ed.unequipCape(),
       });
     });
   };
@@ -1229,9 +1313,8 @@ export const SkinViewport: React.FC = () => {
         onContextMenu={handle3dToolbarContextMenu}
         className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
-        {/* Character Controls: Model, Pose, Layers, Body Parts */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Classic / Slim Model Switch */}
+        {/* Character Controls & 3D View Controls in a single unified wrap bar */}
+        {/* Classic / Slim Model Switch */}
           <SegmentedGroup
             role="group"
             aria-label="Character model type"
@@ -1515,10 +1598,53 @@ export const SkinViewport: React.FC = () => {
               <PartsVisibilityPanel />
             </PopoverContent>
           </Popover>
-        </div>
+
+          {/* Cape Gallery & 3D Preview Launcher */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-testid="viewport-cape-btn"
+                onClick={() => setShowCapeGallery(true)}
+                aria-label={equippedCapeName ? `Cape preview: ${equippedCapeName}` : 'Open Cape Gallery'}
+                aria-pressed={Boolean(equippedCapeId)}
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                  equippedCapeId
+                    ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] font-semibold shadow-[inset_0_-2px_0_0_#84cc16]'
+                    : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
+                )}
+              >
+                <svg
+                  viewBox="0 0 10 14"
+                  className="h-3 w-2.5 shrink-0"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M1 1H9L8.4 13H1.6L1 1Z"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    fill={equippedCapeId ? 'currentColor' : 'none'}
+                    fillOpacity={equippedCapeId ? 0.22 : 0}
+                  />
+                </svg>
+                <span>Cape</span>
+                {equippedCapeId && (
+                  <span className="h-1.5 w-1.5 shrink-0 bg-[#84cc16]" aria-hidden="true" />
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <TooltipLabel
+                label={equippedCapeName ? `Cape: ${equippedCapeName}` : 'Cape Gallery'}
+                description="Browse 60 official capes or preview a custom PNG"
+              />
+            </TooltipContent>
+          </Tooltip>
 
         {/* 3D View Controls: 3D Pixel Grid, View/Lighting/Background/Camera Settings, Fit, Reset */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="ml-auto flex items-center gap-1 shrink-0">
           <Tooltip>
             <TooltipTrigger asChild>
               <button

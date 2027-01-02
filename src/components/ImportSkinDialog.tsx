@@ -468,7 +468,7 @@ export const ImportSkinDialog: React.FC = () => {
               >
                 <label className="flex flex-col gap-1.5 text-[11px] text-[#8f98a6]">
                   Java Edition Username
-                  <div className="flex gap-2">
+                  <div className="flex items-center gap-2">
                     <Input
                       type="text"
                       value={usernameInput}
@@ -478,9 +478,9 @@ export const ImportSkinDialog: React.FC = () => {
                       autoComplete="off"
                       spellCheck={false}
                       disabled={isLoading}
-                      className="min-w-0 flex-1"
+                      className="min-w-0 flex-1 h-8"
                     />
-                    <Button type="submit" variant="default" size="sm" disabled={isLoading}>
+                    <Button type="submit" variant="default" size="default" className="h-8 shrink-0" disabled={isLoading}>
                       {isLoading ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
@@ -509,7 +509,7 @@ export const ImportSkinDialog: React.FC = () => {
               >
                 <label className="flex flex-col gap-1.5 text-[11px] text-[#8f98a6]">
                   Direct Skin PNG URL
-                  <div className="flex gap-2">
+                  <div className="flex items-center gap-2">
                     <Input
                       type="url"
                       value={urlInput}
@@ -518,9 +518,9 @@ export const ImportSkinDialog: React.FC = () => {
                       autoComplete="off"
                       spellCheck={false}
                       disabled={isLoading}
-                      className="min-w-0 flex-1 font-[var(--font-mono)] text-[11px]"
+                      className="min-w-0 flex-1 h-8 font-[var(--font-mono)] text-[11px]"
                     />
-                    <Button type="submit" variant="default" size="sm" disabled={isLoading}>
+                    <Button type="submit" variant="default" size="default" className="h-8 shrink-0" disabled={isLoading}>
                       {isLoading ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (

@@ -24,6 +24,7 @@ import {
 } from '../engine/defaults';
 import { DEFAULT_POSE_ID } from '../engine/poses';
 import { resolveAnimationModeTransition } from '../engine/animations';
+import type { CustomCapeAsset } from '../engine/capeCatalog';
 
 interface ToastMessage {
   id: number;
@@ -56,6 +57,12 @@ interface EditorStoreState {
   animationPlaying: boolean;
   animationSpeed: number;
   turntable: boolean;
+
+  // Preview-Only 3D Cape State (completely isolated from skin layers/exports)
+  equippedCapeId: string | null;
+  customCape: CustomCapeAsset | null;
+  capeAnimated: boolean;
+  showCapeGallery: boolean;
 
   // Global Modals & Docked Panels
   showLayerPanel: boolean;
@@ -96,13 +103,21 @@ interface EditorStoreState {
   setTurntable: (enabled: boolean) => void;
   toggleTurntable: () => void;
 
+  equipOfficialCape: (capeId: string) => void;
+  equipCustomCape: (asset: CustomCapeAsset) => void;
+  removeCustomCape: () => void;
+  unequipCape: () => void;
+  setCapeAnimated: (animated: boolean) => void;
+  toggleCapeAnimated: () => void;
+  setShowCapeGallery: (open: boolean) => void;
+
   requestCameraView: (preset: CameraViewPreset) => void;
   requestZoom3d: (factor: number) => void;
 
   setShowLayerPanel: (open: boolean) => void;
   toggleLayerPanel: () => void;
   setShowNewSkinDialog: (open: boolean) => void;
-  setShowImportDialog: (open: boolean) => void;
+  setShowImportDialog: (showImportDialog: boolean) => void;
   setShowExportDialog: (open: boolean) => void;
   setShowRecentProjectsDialog: (open: boolean) => void;
   setShowColorAdjustDialog: (open: boolean) => void;
@@ -136,6 +151,11 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   animationPlaying: true,
   animationSpeed: 1,
   turntable: false,
+
+  equippedCapeId: null,
+  customCape: null,
+  capeAnimated: false,
+  showCapeGallery: false,
 
   showLayerPanel: true,
   showNewSkinDialog: false,
@@ -253,6 +273,18 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
     set({ animationSpeed: Math.max(0.25, Math.min(3, animationSpeed)) }),
   setTurntable: (turntable) => set({ turntable }),
   toggleTurntable: () => set((s) => ({ turntable: !s.turntable })),
+
+  equipOfficialCape: (capeId) => set({ equippedCapeId: capeId }),
+  equipCustomCape: (asset) => set({ customCape: asset, equippedCapeId: 'custom' }),
+  removeCustomCape: () =>
+    set((s) => ({
+      customCape: null,
+      equippedCapeId: s.equippedCapeId === 'custom' ? null : s.equippedCapeId,
+    })),
+  unequipCape: () => set({ equippedCapeId: null }),
+  setCapeAnimated: (capeAnimated) => set({ capeAnimated }),
+  toggleCapeAnimated: () => set((s) => ({ capeAnimated: !s.capeAnimated })),
+  setShowCapeGallery: (showCapeGallery) => set({ showCapeGallery }),
 
   requestCameraView: (preset) =>
     set((s) => ({

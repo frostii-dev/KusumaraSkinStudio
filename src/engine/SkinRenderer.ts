@@ -51,6 +51,16 @@ import {
   normalizeOpaqueHex,
   resolve3dHitTo2dPixel,
 } from './hoverSync';
+import {
+  CAPE_DEPTH_PX,
+  CAPE_HEIGHT_PX,
+  CAPE_WIDTH_PX,
+  computeCapePivotZPx,
+  getCapeBoxFaceUvCorners,
+  getCapeThreeFaceUVCoords,
+  sampleCapeKinematics,
+} from './capeGeometry';
+import { CapeTextureCache } from './capeTextureCache';
 
 export interface PickResult {
   x: number;
@@ -143,6 +153,33 @@ function createMinecraftBoxGeometry(
 
   geom.userData.part = part;
   geom.userData.layer = layer;
+  return geom;
+}
+
+function createCapeBoxGeometry(): THREE.BoxGeometry {
+  const geom = new THREE.BoxGeometry(
+    CAPE_WIDTH_PX * PX,
+    CAPE_HEIGHT_PX * PX,
+    CAPE_DEPTH_PX * PX,
+    1,
+    1,
+    1,
+  );
+  const uvs = geom.attributes.uv as THREE.BufferAttribute;
+  const faceUvCoords = getCapeThreeFaceUVCoords(0.03);
+
+  for (let faceIdx = 0; faceIdx < 6; faceIdx++) {
+    const face = ALL_FACES[faceIdx];
+    const [u0, v0, u1, v1] = faceUvCoords[face];
+    const corners = getCapeBoxFaceUvCorners(face);
+    const baseVertex = faceIdx * 4;
+    for (let v = 0; v < 4; v++) {
+      const [uNorm, vNorm] = corners[v];
+      uvs.setXY(baseVertex + v, uNorm ? u1 : u0, vNorm ? v1 : v0);
+    }
+  }
+  uvs.needsUpdate = true;
+  (geom.attributes.normal as THREE.BufferAttribute).needsUpdate = true;
   return geom;
 }
 
@@ -374,6 +411,21 @@ export class SkinRenderer {
   private lastBrushKey = '';
   private lastBaseAlphaBuffer: Uint8ClampedArray | null = null;
   private lastOuterAlphaBuffer: Uint8ClampedArray | null = null;
+
+  // Preview-Only 3D Cape Rig (attached to upperBodyGroup behind torso, excluded from skin raycasts/exports)
+  private readonly capePivotGroup: THREE.Group;
+  private readonly capeGeometry: THREE.BoxGeometry;
+  private readonly capeMaterial: THREE.MeshStandardMaterial;
+  private readonly capeFlatMaterial: THREE.MeshBasicMaterial;
+  private readonly capeMesh: THREE.Mesh;
+  private readonly capeTextureCache = new CapeTextureCache(32);
+  private capeEquipped = false;
+  private capeAnimated = true;
+  private capeTimeSec = 0;
+  private capeRequestSeq = 0;
+  private currentCapePitchDeg = 7.5;
+  private currentCapeRollDeg = 0;
+  private currentCapeYawDeg = 0;
 
   private currentModel: SkinModelType = 'classic';
   private currentFormat: SkinFormat = '64x64';
@@ -639,6 +691,36 @@ export class SkinRenderer {
     this.leftLegGroup = new THREE.Group();
     this.leftLegGroup.position.set(2 * PX, 12 * PX, 0);
     this.leftLegGroup.rotation.order = 'YXZ';
+
+    // Cape attaches to the shoulder line on upperBodyGroup (-Z is behind the character)
+    this.capePivotGroup = new THREE.Group();
+    this.capePivotGroup.rotation.order = 'YXZ';
+    this.capeGeometry = createCapeBoxGeometry();
+    this.capeMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.0,
+      transparent: false,
+      alphaTest: 0.5,
+      depthWrite: true,
+      side: THREE.DoubleSide,
+    });
+    this.capeFlatMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: false,
+      alphaTest: 0.5,
+      depthWrite: true,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.capeMesh = new THREE.Mesh(this.capeGeometry, this.capeFlatMaterial);
+    this.capeMesh.position.set(0, -CAPE_HEIGHT_PX * 0.5 * PX, -CAPE_DEPTH_PX * 0.5 * PX);
+    this.capeMesh.renderOrder = 1;
+    this.capeMesh.visible = false;
+    this.capeMesh.userData = { isCapePreview: true };
+    this.capePivotGroup.add(this.capeMesh);
+    this.upperBodyGroup.add(this.capePivotGroup);
+    this.syncCapePivotPosition();
 
     this.characterRoot.add(
       this.upperBodyGroup,
@@ -917,6 +999,123 @@ export class SkinRenderer {
     }
 
     this.syncCloneSourceMarker();
+    this.syncCapePivotPosition();
+    this.syncCapeVisibility();
+  }
+
+  private syncCapePivotPosition(): void {
+    const zPx = computeCapePivotZPx(
+      this.currentShowOuter,
+      this.currentInflation,
+      OUTER_INFLATE_PX.body,
+    );
+    this.capePivotGroup.position.set(0, 12 * PX, zPx * PX);
+  }
+
+  private syncCapeVisibility(): void {
+    this.capeMesh.visible = this.capeEquipped && this.currentPartVisibility.body;
+  }
+
+  private syncCapeTransform(dtSec: number, immediate: boolean): void {
+    if (!this.capeEquipped) return;
+    if (this.capeAnimated && dtSec > 0) {
+      const speedMul = this.animationMode !== 'none' ? this.animationSpeed : 1;
+      this.capeTimeSec += dtSec * speedMul;
+    }
+    const target = sampleCapeKinematics({
+      poseId: this.currentPose,
+      animationMode: this.animationMode,
+      timeSec: this.animationMode !== 'none' ? this.animationTimeSec : this.capeTimeSec,
+      capeAnimated: this.capeAnimated && (this.animationMode === 'none' || this.animationPlaying),
+      showOuterLayer: this.currentShowOuter,
+    });
+
+    if (immediate || dtSec <= 0 || this.isSoftwareGl) {
+      this.currentCapePitchDeg = target.pitchDeg;
+      this.currentCapeRollDeg = target.rollDeg;
+      this.currentCapeYawDeg = target.yawDeg;
+    } else {
+      const blend = 1 - Math.exp(-12 * dtSec);
+      this.currentCapePitchDeg += (target.pitchDeg - this.currentCapePitchDeg) * blend;
+      this.currentCapeRollDeg += (target.rollDeg - this.currentCapeRollDeg) * blend;
+      this.currentCapeYawDeg += (target.yawDeg - this.currentCapeYawDeg) * blend;
+    }
+
+    this.capePivotGroup.rotation.set(
+      THREE.MathUtils.degToRad(this.currentCapePitchDeg),
+      THREE.MathUtils.degToRad(this.currentCapeYawDeg),
+      THREE.MathUtils.degToRad(this.currentCapeRollDeg),
+      'YXZ',
+    );
+  }
+
+  public async setCapePreview(
+    config:
+      | { kind: 'none' }
+      | { kind: 'official'; capeId: string; textureUrl: string }
+      | { kind: 'custom'; name: string; width: number; height: number; pixels: Uint8ClampedArray },
+    capeAnimated: boolean,
+  ): Promise<void> {
+    this.capeAnimated = capeAnimated;
+    const seq = ++this.capeRequestSeq;
+
+    if (config.kind === 'none') {
+      this.capeEquipped = false;
+      this.syncCapeVisibility();
+      this.requestRender();
+      return;
+    }
+
+    try {
+      const entry =
+        config.kind === 'custom'
+          ? this.capeTextureCache.setFromPixels(
+              `custom:${config.name}:${config.width}x${config.height}`,
+              config.pixels,
+              config.width,
+              config.height,
+            )
+          : await this.capeTextureCache.loadFromUrl(
+              `official:${config.capeId}`,
+              config.textureUrl,
+            );
+
+      if (this.disposed || seq !== this.capeRequestSeq) return;
+
+      if (this.capeMaterial.map !== entry.texture) {
+        this.capeMaterial.map = entry.texture;
+        this.capeMaterial.needsUpdate = true;
+      }
+      if (this.capeFlatMaterial.map !== entry.texture) {
+        this.capeFlatMaterial.map = entry.texture;
+        this.capeFlatMaterial.needsUpdate = true;
+      }
+
+      this.capeEquipped = true;
+      this.syncCapePivotPosition();
+      this.syncCapeVisibility();
+      this.syncCapeTransform(0, true);
+      this.lastAnimTickMs = performance.now();
+      this.requestRender();
+    } catch (err) {
+      if (this.disposed || seq !== this.capeRequestSeq) return;
+      console.error('Failed to load cape preview texture:', err);
+      this.capeEquipped = false;
+      this.syncCapeVisibility();
+      this.requestRender();
+      throw err;
+    }
+  }
+
+  public setCapeAnimated(animated: boolean): void {
+    if (this.capeAnimated === animated) return;
+    this.capeAnimated = animated;
+    if (!animated) {
+      this.syncCapeTransform(0, true);
+    } else {
+      this.lastAnimTickMs = performance.now();
+    }
+    this.requestRender();
   }
 
   private applyEffectiveVisibility(): void {
@@ -938,6 +1137,9 @@ export class SkinRenderer {
       const grid = this.gridOuterMeshes.get(part);
       if (grid) grid.visible = this.currentShowPixelGrid3d && visible;
     });
+
+    this.syncCapePivotPosition();
+    this.syncCapeVisibility();
 
     if (this.cursorGroup.parent && !this.cursorGroup.parent.visible) {
       this.cursorGroup.visible = false;
@@ -1217,6 +1419,7 @@ export class SkinRenderer {
     if (prevPreset !== lighting.preset || isFlat) {
       const baseMat = isFlat ? this.baseFlatMaterial : this.baseMaterial;
       const outerMat = isFlat ? this.outerFlatMaterial : this.outerMaterial;
+      const capeMat = isFlat ? this.capeFlatMaterial : this.capeMaterial;
       const cast = !this.isSoftwareGl && lighting.preset === 'directional';
       this.baseMeshes.forEach((m) => {
         m.material = baseMat;
@@ -1228,6 +1431,9 @@ export class SkinRenderer {
         m.castShadow = cast;
         m.receiveShadow = cast;
       });
+      this.capeMesh.material = capeMat;
+      this.capeMesh.castShadow = cast;
+      this.capeMesh.receiveShadow = cast;
     }
 
     this.requestRender();
@@ -1276,6 +1482,7 @@ export class SkinRenderer {
       this.rightArmGroup.position.copy(this.targetRightArmPos);
       this.leftArmGroup.position.copy(this.targetLeftArmPos);
       this.characterRoot.position.y = this.targetRootY;
+      this.syncCapeTransform(0, true);
       this.characterRoot.updateMatrixWorld(true);
       this.poseTransitionActive = false;
     } else {
@@ -2128,6 +2335,15 @@ export class SkinRenderer {
         this.renderDirty = true;
       }
 
+      if (this.capeEquipped && this.capeMesh.visible) {
+        const shouldAnimateCape =
+          this.capeAnimated && (this.animationMode === 'none' || this.animationPlaying);
+        this.syncCapeTransform(animDt, this.isSoftwareGl && !shouldAnimateCape);
+        if (shouldAnimateCape) {
+          this.renderDirty = true;
+        }
+      }
+
       this.syncRootYDebugAttr();
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
@@ -2169,6 +2385,10 @@ export class SkinRenderer {
     this.outerMaterial.dispose();
     this.outerFlatMaterial.dispose();
     this.outerGridMaterial.dispose();
+    this.capeGeometry.dispose();
+    this.capeMaterial.dispose();
+    this.capeFlatMaterial.dispose();
+    this.capeTextureCache.dispose();
     this.shadowTexture.dispose();
     this.shadowDisc.geometry.dispose();
     (this.shadowDisc.material as THREE.Material).dispose();
