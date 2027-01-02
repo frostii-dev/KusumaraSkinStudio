@@ -547,3 +547,11 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 **Remaining warning**: Vite still reports one chunk above 500 kB, the lazy 3D chunk. Nearly all of Three.js is included because the renderer uses most of `three.core.js`, so it cannot be split further. Do not raise `build.chunkSizeWarningLimit` to hide it.
 
 **Verification notes**: `npx tsc --noEmit` (the `lint` script) and the 167 engine tests pass. The production build (served under the base path) and the dev server both load the 3D viewport, the 2D editor, and the layer panel with no runtime errors. Import a PNG through the lazy Import dialog, then export a PNG through the lazy Export dialog. Split-pane dragging and view switching still work. The only failed request in the sandbox is the Google Fonts stylesheet, which the sandbox cannot reach.
+
+---
+
+## 2D Canvas Wheel Zoom (`src/components/TextureEditor.tsx`)
+
+- The 2D well (`containerRef`) zooms with the vertical wheel, one level per accumulated 40 px (`WHEEL_ZOOM_STEP_PX`). Horizontal wheel events (`deltaY === 0`) are ignored and keep their default behaviour. Ctrl+wheel (trackpad pinch) also zooms the editor and is prevented.
+- The listener is attached natively with `{ passive: false }` in a `useEffect` and removed on cleanup. Do not use React `onWheel` with `preventDefault()`. React registers wheel listeners as passive, so the call is ignored and the browser logs "Unable to preventDefault inside passive event listener invocation."
+- Other wheel handlers must not call `preventDefault()`. `SelectionBar` only calls `stopPropagation()`, and the 3D viewport's OrbitControls manage their own listeners.

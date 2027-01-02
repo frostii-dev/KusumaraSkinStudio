@@ -212,6 +212,10 @@ function getTool2DIcon(key: string): React.ReactNode {
   }
 }
 
+// Accumulated vertical wheel distance (CSS px) required for one 2D zoom step.
+// A typical mouse notch is ~100px (Chrome) or 3 lines (Firefox, ~48px).
+const WHEEL_ZOOM_STEP_PX = 40;
+
 export const TextureEditor: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -369,6 +373,31 @@ export const TextureEditor: React.FC = () => {
     setZoom2d(fitZoom);
     setPan({ x: 0, y: 0 });
   }, [fit2dSeq, texHeight, setZoom2d]);
+
+  // Wheel zoom. React attaches onWheel listeners as passive, so preventDefault() there
+  // is ignored and logs a console warning. A native listener with passive: false is
+  // required to suppress page scrolling/zoom while the pointer is over the 2D well.
+  // Only the vertical axis zooms; horizontal wheel and trackpad swipes pass through.
+  // Small deltas (trackpads) accumulate and step zoom once per WHEEL_ZOOM_STEP_PX.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let accumulated = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      const pxPerUnit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+      const dy = e.deltaY * pxPerUnit;
+      if (accumulated !== 0 && Math.sign(accumulated) !== Math.sign(dy)) accumulated = 0;
+      accumulated += dy;
+      if (Math.abs(accumulated) < WHEEL_ZOOM_STEP_PX) return;
+      const direction = accumulated < 0 ? 1 : -1;
+      accumulated = 0;
+      useEditorStore.getState().stepZoom2d(direction);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1977,11 +2006,6 @@ export const TextureEditor: React.FC = () => {
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    stepZoom2d(e.deltaY < 0 ? 1 : -1);
-  };
-
   const handleSelect2DTool = (item: Tool2DActionItem) => {
     if (useToolStore.getState().transformSession && item.toolId !== 'move') {
       commitSelectionTransform();
@@ -2532,7 +2556,6 @@ export const TextureEditor: React.FC = () => {
       {/* Panning/Zoomable Canvas Well */}
       <div
         ref={containerRef}
-        onWheel={handleWheel}
         onPointerDown={handleWellPointerDown}
         onPointerMove={handleWellPointerMove}
         onPointerUp={handlePointerUp}
