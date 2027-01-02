@@ -1604,7 +1604,7 @@ export const SkinViewport: React.FC = () => {
       <div
         data-toolbar="3d"
         onContextMenu={handle3dToolbarContextMenu}
-        className="flex min-h-[5.6rem] shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
+        className="flex shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         {/* Navigation & Paint Mode */}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
