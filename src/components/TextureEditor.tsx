@@ -2191,7 +2191,7 @@ export const TextureEditor: React.FC = () => {
       data-pane="2d"
       data-pane-active={activePane === '2d'}
       onPointerDown={() => setActivePane('2d')}
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#14171c] border-t lg:border-t-0 lg:border-l border-[#2b303a]"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#14171c]"
     >
       {/* Dedicated 2D Texture Tools Bar */}
       <div
