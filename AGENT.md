@@ -225,7 +225,7 @@ At `lg` and wider the main header has no horizontal scrolling, so menus and tool
 - **File Menu & Responsive Quick Actions**: A `File` popover menu provides the complete command set at every width (`New Project…`, `Open Project (.kssp)…`, `Save Project (.kssp)`, `Save Project As…`, `Import Skin / Layer`, `Export Minecraft PNG`). Quick-access `Save` (`md:inline-flex`) and `Import` (`lg:inline-flex`) buttons collapse gracefully on narrower desktop widths without overlapping or hiding features.
 - **Editing Actions**: `Undo` (dynamically reflecting the last history action label), `Redo`, and a contextual `Clear Selection` control shown only when a selection is active.
 - **Workspace Controls**: View mode segmented toggle (`Split` / `3D` / `2D`) and `Layers` panel visibility toggle.
-- **Utilities & Primary CTA**: Help/About menu opening `HelpDialog` (keyboard shortcuts & workflow guide) and `AboutDialog`, paired with a single vivid lime-green `Export PNG` primary button.
+- **Utilities & Primary CTA**: two independent square icon buttons, `Keyboard Shortcuts` (`Keyboard` icon, opens `HelpDialog`, `data-testid="toolbar-shortcuts-btn"`) and `About Me` (`Info` icon, opens `AboutDialog`, `data-testid="toolbar-about-btn"`), paired with a single vivid lime-green `Export PNG` primary button.
 
 ### 2. Deterministic Tooltip Architecture (`src/engine/tooltipController.ts`, `src/components/ui/tooltip.tsx`)
 To prevent stale, adjacent, mis-targeted, or competing browser-generated tooltips:

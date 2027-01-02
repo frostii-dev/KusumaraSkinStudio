@@ -7,9 +7,9 @@ import {
   FilePlus2,
   FolderOpen,
   Grid2x2,
-  HelpCircle,
   ImagePlus,
   Info,
+  Keyboard,
   Layers,
   Redo2,
   Save,
@@ -79,7 +79,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onRecentProjectsClick,
 }) => {
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
-  const [utilMenuOpen, setUtilMenuOpen] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const projectFileInputRef = useRef<HTMLInputElement>(null);
@@ -121,7 +120,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   const handleToolbarContextMenu = (e: React.MouseEvent<HTMLElement>) => {
     if (shouldAllowNativeContextMenu(e.target)) return;
     setFileMenuOpen(false);
-    setUtilMenuOpen(false);
     openContextMenuFromEvent(e, 'toolbar-top', () =>
       buildToolbarContextMenu({
         kind: 'top',
@@ -500,54 +498,39 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* GROUP 4: Utilities & Primary Export Action */}
       <div className="flex shrink-0 items-center gap-1.5">
-        <Popover open={utilMenuOpen} onOpenChange={setUtilMenuOpen}>
-          <Tooltip open={utilMenuOpen ? false : undefined}>
-            <TooltipTrigger asChild>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="Help and about"
-                  data-testid="toolbar-help-btn"
-                  className={cn(
-                    'flex h-7 w-7 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]',
-                    utilMenuOpen
-                      ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264]'
-                      : 'border-[#2b303a] bg-[#121417] text-[#8f98a6] hover:border-[#3e4654] hover:bg-[#222730] hover:text-[#e8ecf2]',
-                  )}
-                >
-                  <HelpCircle className="h-3.5 w-3.5" />
-                </button>
-              </PopoverTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              <TooltipLabel label="Help & About" />
-            </TooltipContent>
-          </Tooltip>
-          <PopoverContent align="end" sideOffset={6} className="w-48 p-1">
+        <Tooltip>
+          <TooltipTrigger asChild>
             <button
               type="button"
-              onClick={() => {
-                setUtilMenuOpen(false);
-                setShowHelp(true);
-              }}
-              className="studio-menu-item justify-start"
+              onClick={() => setShowHelp(true)}
+              aria-label="Keyboard Shortcuts"
+              data-testid="toolbar-shortcuts-btn"
+              className="flex h-7 w-7 items-center justify-center rounded-none border border-[#2b303a] bg-[#121417] text-[#8f98a6] transition-colors hover:border-[#3e4654] hover:bg-[#222730] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]"
             >
-              <HelpCircle className="h-3.5 w-3.5 text-[#8f98a6]" />
-              <span>Keyboard Shortcuts</span>
+              <Keyboard className="h-3.5 w-3.5" />
             </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="end">
+            <TooltipLabel label="Keyboard Shortcuts" />
+          </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
             <button
               type="button"
-              onClick={() => {
-                setUtilMenuOpen(false);
-                setShowAbout(true);
-              }}
-              className="studio-menu-item justify-start"
+              onClick={() => setShowAbout(true)}
+              aria-label="About Me"
+              data-testid="toolbar-about-btn"
+              className="flex h-7 w-7 items-center justify-center rounded-none border border-[#2b303a] bg-[#121417] text-[#8f98a6] transition-colors hover:border-[#3e4654] hover:bg-[#222730] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84cc16]"
             >
-              <Info className="h-3.5 w-3.5 text-[#8f98a6]" />
-              <span>About Kusumara</span>
+              <Info className="h-3.5 w-3.5" />
             </button>
-          </PopoverContent>
-        </Popover>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="end">
+            <TooltipLabel label="About Me" />
+          </TooltipContent>
+        </Tooltip>
 
         <Tooltip>
           <TooltipTrigger asChild>
