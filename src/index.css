@@ -82,6 +82,14 @@
   [role="button"] {
     cursor: pointer;
   }
+
+  html {
+    touch-action: manipulation;
+  }
+
+  body {
+    overscroll-behavior: none;
+  }
 }
 
 @layer components {
