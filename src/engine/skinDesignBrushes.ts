@@ -49,12 +49,18 @@ function readPixel(buffer: Uint8ClampedArray, x: number, y: number): RGBA {
   };
 }
 
+/**
+ * Single pixel-writing choke point for brush strokes. Enforces the drawing-constraint
+ * allow mask (`ctx.drawMask`) so no brush can write outside the permitted UV regions.
+ */
 function recordPixelWrite(
-  buffer: Uint8ClampedArray,
+  ctx: { buffer: Uint8ClampedArray; drawMask?: Uint8Array | null },
   idx: number,
   next: RGBA,
   changeMap: Map<number, PixelChange>,
 ): boolean {
+  if (ctx.drawMask && ctx.drawMask[idx] !== 1) return false;
+  const buffer = ctx.buffer;
   const i = idx * 4;
   const oldR = buffer[i];
   const oldG = buffer[i + 1];
@@ -290,7 +296,7 @@ export function applyOutlineBrush(
       opts.opacity >= 0.999 && opts.color.a === 255
         ? opts.color
         : blendSourceOver(cur, opts.color, opts.opacity);
-    if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+    if (recordPixelWrite(ctx, idx, next, changeMap)) {
       mutated = true;
     }
   }
@@ -465,7 +471,7 @@ export function applyClusterBrush(
           opacity >= 0.999 && fgColor.a === 255
             ? fgColor
             : blendSourceOver(cur, fgColor, opacity);
-        if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+        if (recordPixelWrite(ctx, idx, next, changeMap)) {
           mutated = true;
         }
       }
@@ -562,7 +568,7 @@ export function applyEdgeHighlightBrush(
         const rgb = hsvToRgb(h, nextS, nextV);
         if (
           recordPixelWrite(
-            ctx.buffer,
+            ctx,
             idx,
             { r: rgb.r, g: rgb.g, b: rgb.b, a: cur.a },
             changeMap,
@@ -603,7 +609,7 @@ export function applyEdgeHighlightBrush(
         const rimAlpha = clampByte(Math.round(opacity * 255));
         if (
           recordPixelWrite(
-            ctx.buffer,
+            ctx,
             idx,
             { r: mixR, g: mixG, b: mixB, a: rimAlpha },
             changeMap,
@@ -732,7 +738,7 @@ export function applyScatterBrush(
             opts.opacity >= 0.999 && fragColor.a === 255
               ? fragColor
               : blendSourceOver(cur, fragColor, opts.opacity);
-          if (recordPixelWrite(ctx.buffer, tp.y * SKIN_WIDTH + tp.x, next, changeMap)) {
+          if (recordPixelWrite(ctx, tp.y * SKIN_WIDTH + tp.x, next, changeMap)) {
             mutated = true;
           }
         }
@@ -827,7 +833,7 @@ export function applyPaletteRemapBrush(
         b: clampByte(cur.b + (mappedRgb.b - cur.b) * opacity),
         a: cur.a,
       };
-      if (recordPixelWrite(ctx.buffer, idx, next, changeMap)) {
+      if (recordPixelWrite(ctx, idx, next, changeMap)) {
         mutated = true;
       }
     }

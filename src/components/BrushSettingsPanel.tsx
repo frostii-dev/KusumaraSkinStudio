@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from './ui/button';
+import { DRAW_CONSTRAINT_LABELS, type DrawConstraintMode } from '../engine/drawConstraint';
 import { Input } from './ui/input';
 import { CustomSelect } from './ui/select';
 import { Slider } from './ui/slider';
@@ -163,6 +164,92 @@ const PillButton: React.FC<{
   </Button>
 );
 
+const DRAW_CONSTRAINT_OPTIONS: Array<{
+  id: DrawConstraintMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'unrestricted',
+    label: 'Off',
+    description: 'Draw anywhere on the texture, including unused areas.',
+  },
+  {
+    id: 'skin-regions',
+    label: 'Skin Regions',
+    description:
+      'Only pixels inside the recognized Minecraft UV regions can change. Classic and slim layouts are handled automatically.',
+  },
+  {
+    id: 'uv-region',
+    label: 'Current UV Part',
+    description:
+      'Only the body part chosen in the UV part selector can change. Select a part to enable this mode.',
+  },
+];
+
+/** Constrain Drawing to Skin Area: writes are blocked at the pixel-write stage. */
+const DrawConstraintControl: React.FC<{
+  mode: DrawConstraintMode;
+  onChange: (mode: DrawConstraintMode) => void;
+  hasActivePart: boolean;
+}> = ({ mode, onChange, hasActivePart }) => {
+  const active = DRAW_CONSTRAINT_OPTIONS.find((o) => o.id === mode) ?? DRAW_CONSTRAINT_OPTIONS[0];
+  return (
+    <div className="space-y-1" data-testid="draw-constraint-control">
+      <div className="flex items-center justify-between text-[11px]">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="cursor-help text-[#8f98a6]">Constrain to Skin Area</span>
+          </TooltipTrigger>
+          <TooltipContent side="top">
+            <TooltipLabel label="Constrain Drawing to Skin Area" description={active.description} />
+          </TooltipContent>
+        </Tooltip>
+        <span
+          data-testid="draw-constraint-active"
+          className={
+            mode === 'unrestricted'
+              ? 'text-[10px] text-[#7b8594]'
+              : 'text-[10px] font-semibold text-[#bef264]'
+          }
+        >
+          {DRAW_CONSTRAINT_LABELS[mode]}
+          {mode === 'uv-region' && !hasActivePart ? ' (no part selected)' : ''}
+        </span>
+      </div>
+      <div className="grid grid-cols-3 gap-1" role="group" aria-label="Constrain drawing to skin area">
+        {DRAW_CONSTRAINT_OPTIONS.map((opt) => {
+          const disabled = opt.id === 'uv-region' && !hasActivePart;
+          return (
+            <Tooltip key={opt.id}>
+              <TooltipTrigger asChild>
+                <span className="block">
+                  <PillButton
+                    active={mode === opt.id}
+                    onClick={() => {
+                      if (!disabled) onChange(opt.id);
+                    }}
+                    ariaLabel={`Constrain drawing: ${opt.label}`}
+                  >
+                    {opt.label}
+                  </PillButton>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel
+                  label={opt.label}
+                  description={disabled ? 'Select a UV part first' : opt.description}
+                />
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export const BrushSettingsPanel: React.FC<{
   pane: WorkspacePaneId;
   tool: ToolId;
@@ -173,6 +260,9 @@ export const BrushSettingsPanel: React.FC<{
   const settings = useToolStore((s) => s.settingsByTool[tool]);
   const mirror = useToolStore((s) => s.mirror);
   const selection = useToolStore((s) => s.selection);
+  const drawConstraint = useToolStore((s) => s.drawConstraint);
+  const setDrawConstraint = useToolStore((s) => s.setDrawConstraint);
+  const activeBodyPart = useEditorStore((s) => s.activeBodyPart);
   const cloneSource = useToolStore((s) => s.cloneSource);
   const clonePickingPane = useToolStore((s) => s.clonePickingPane);
   const brushPresets = useToolStore((s) => s.brushPresets);
@@ -310,6 +400,15 @@ export const BrushSettingsPanel: React.FC<{
   return (
     <div className="space-y-2.5" data-brush-settings-panel={pane}>
       <p className="text-[10px] leading-snug text-[#7b8594]">{cap.description}</p>
+
+      {/* Drawing constraint: limit pixel writes to skin UV regions */}
+      {(cap.hasOpacity || cap.hasSize) && (
+        <DrawConstraintControl
+          mode={drawConstraint}
+          onChange={setDrawConstraint}
+          hasActivePart={Boolean(activeBodyPart)}
+        />
+      )}
 
       {/* Common Size */}
       {cap.hasSize && (

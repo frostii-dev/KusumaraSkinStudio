@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { DrawConstraintMode } from '../engine/drawConstraint';
 import type {
   BlendBrushMode,
   BrushOrientationMode,
@@ -125,6 +126,9 @@ export interface ToolStoreState {
   mirror: MirrorSettings;
   settingsByTool: Record<ToolId, ToolSettings>;
   selection: SelectionRect | null;
+  /** Drawing constraint: restricts pixel writes to skin UV regions (see drawConstraint.ts). */
+  drawConstraint: DrawConstraintMode;
+  setDrawConstraint: (mode: DrawConstraintMode) => void;
   transformSession: SelectionTransformSession | null;
   clipboard: SelectionClipboard | null;
   cloneSource: CloneSourcePoint | null;
@@ -245,6 +249,8 @@ export const useToolStore = create<ToolStoreState>((set, get) => ({
   mirror: { ...DEFAULT_MIRROR_SETTINGS },
   settingsByTool: createSettingsByToolMap(),
   selection: null,
+  drawConstraint: 'unrestricted',
+  setDrawConstraint: (drawConstraint) => set({ drawConstraint }),
   transformSession: null,
   clipboard: null,
   cloneSource: null,

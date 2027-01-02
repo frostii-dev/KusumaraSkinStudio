@@ -9,6 +9,7 @@ import { useToolStore } from '../stores/toolStore';
 import { hexToRgba } from './colorUtils';
 import { growOrShrinkSelection, invertSelection } from './selectionOps';
 import { applyPixelsToBuffer } from './PaintingEngine';
+import { getDrawConstraintMask } from './drawConstraint';
 import { cloneBuffer, getSkinHeight, SKIN_WIDTH } from './SkinTexture';
 import type { PixelChange } from '../types/skin';
 import {
@@ -354,6 +355,14 @@ export function fillActiveSelectionWithFg(): boolean {
       layer: skinState.activeUvRegion,
       mirror: { enabled: false, horizontal: false, vertical: false },
       selection: activeSel,
+      // Fill must honor Constrain Drawing to Skin Area just like brushes do.
+      drawMask: getDrawConstraintMask(
+        useToolStore.getState().drawConstraint,
+        skinState.model,
+        skinState.format,
+        skinState.activeUvRegion,
+        useEditorStore.getState().activeBodyPart,
+      ),
     },
     changeMap,
   );

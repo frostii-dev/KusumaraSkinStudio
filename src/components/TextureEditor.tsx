@@ -75,6 +75,7 @@ import {
   useSkinStore,
 } from '../stores/skinStore';
 import { colorPreviewBus } from '../engine/colorPreviewBus';
+import { getDrawConstraintMask } from '../engine/drawConstraint';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { BodyPartId, PixelChange, SelectionRect, ToolId } from '../types/skin';
@@ -684,6 +685,7 @@ export const TextureEditor: React.FC = () => {
           mirror,
           selection,
           bodyPartRestriction: activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, model, format, previewLayer, activeBodyPart),
         },
         isSyncedFrom3d ? (syncState.faceRect ?? undefined) : undefined,
         isSyncedFrom3d ? syncState.target?.face : undefined,
@@ -1019,6 +1021,7 @@ export const TextureEditor: React.FC = () => {
         mirror,
         selection,
         bodyPartRestriction: activeBodyPart,
+        drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, model, format, activeUvRegion, activeBodyPart),
       };
       for (const p of pts) {
         const size = activeTool2d === 'line' ? toolSettings2d.brushSize : 1;
@@ -1535,6 +1538,7 @@ export const TextureEditor: React.FC = () => {
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
         },
       );
       if (changes.length > 0) {
@@ -1660,6 +1664,7 @@ export const TextureEditor: React.FC = () => {
         mirror: toolState.mirror,
         selection: toolState.selection,
         bodyPartRestriction: editorState.activeBodyPart,
+        drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
       },
       changeMap: new Map(),
       cloneSource: toolState.cloneSource,
@@ -1941,6 +1946,7 @@ export const TextureEditor: React.FC = () => {
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
         },
       );
       setShapePreview(null);
@@ -1973,6 +1979,7 @@ export const TextureEditor: React.FC = () => {
         mirror: toolState.mirror,
         selection: toolState.selection,
         bodyPartRestriction: editorState.activeBodyPart,
+        drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, uvRegion, editorState.activeBodyPart),
       };
       const changeMap = new Map<number, PixelChange>();
       const color = hexToRgba(toolState.primaryColor, 255);

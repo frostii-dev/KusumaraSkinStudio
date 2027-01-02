@@ -43,6 +43,7 @@ import {
   useSkinStore,
 } from '../stores/skinStore';
 import { colorPreviewBus } from '../engine/colorPreviewBus';
+import { getDrawConstraintMask } from '../engine/drawConstraint';
 import { useToolStore } from '../stores/toolStore';
 import { useEditorStore } from '../stores/editorStore';
 import type { SkinModelType, ToolId, ViewportInteractionMode } from '../types/skin';
@@ -839,6 +840,7 @@ export const SkinViewport: React.FC = () => {
           mirror: toolState.mirror,
           selection: toolState.selection,
           bodyPartRestriction: editorState.activeBodyPart,
+          drawMask: getDrawConstraintMask(useToolStore.getState().drawConstraint, skinState.model, skinState.format, skinState.activeUvRegion, editorState.activeBodyPart),
         },
         changeMap: new Map(),
         cloneSource: toolState.cloneSource,
