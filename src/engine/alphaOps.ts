@@ -17,9 +17,17 @@ import type { PixelChange, SelectionRect, SkinFormat } from '../types/skin';
 import { SKIN_WIDTH, getSkinHeight } from './SkinTexture';
 import { isInsideSelection } from './PaintingEngine';
 import { sampleMaskValue } from './adjustmentCompositor';
-import { makeOpaqueAlpha } from './alphaRule';
+import { applyAlphaOperationRule, type AlphaOperation } from './alphaRule';
 
-export { makeOpaqueAlpha, MIN_TRANSLUCENT_ALPHA, MAX_TRANSLUCENT_ALPHA } from './alphaRule';
+export {
+  makeOpaqueAlpha,
+  removeTranslucencyAlpha,
+  removeAllTransparencyAlpha,
+  applyAlphaOperationRule,
+  MIN_TRANSLUCENT_ALPHA,
+  MAX_TRANSLUCENT_ALPHA,
+  type AlphaOperation,
+} from './alphaRule';
 
 export interface MakeOpaqueOptions {
   format: SkinFormat;
@@ -41,25 +49,35 @@ function pixelWeight(
   return sampleMaskValue(opts.layerMask, p, total) / 255;
 }
 
-/** Number of pixels that would change, without modifying the buffer. */
-export function countMakeOpaqueCandidates(
+/** Number of pixels that an alpha operation would change, without modifying the buffer. */
+export function countAlphaOperationCandidates(
   buffer: Uint8ClampedArray,
+  op: AlphaOperation,
   opts: MakeOpaqueOptions,
 ): number {
   const total = SKIN_WIDTH * getSkinHeight(opts.format);
   let count = 0;
   for (let p = 0; p < total; p++) {
     const a = buffer[p * 4 + 3];
-    if (makeOpaqueAlpha(a, pixelWeight(p, total, opts)) !== a) count++;
+    if (applyAlphaOperationRule(op, a, pixelWeight(p, total, opts)) !== a) count++;
   }
   return count;
 }
 
-/**
- * Applies Make Opaque in place and returns the changes for undo/redo. Only alpha is written.
- */
-export function makeTranslucentPixelsOpaque(
+export function countMakeOpaqueCandidates(
   buffer: Uint8ClampedArray,
+  opts: MakeOpaqueOptions,
+): number {
+  return countAlphaOperationCandidates(buffer, 'make-opaque', opts);
+}
+
+/**
+ * Applies an alpha operation in place and returns the changes for undo/redo. Only alpha is
+ * written; RGB is kept exactly as stored.
+ */
+export function applyAlphaOperationToBuffer(
+  buffer: Uint8ClampedArray,
+  op: AlphaOperation,
   opts: MakeOpaqueOptions,
 ): PixelChange[] {
   const total = SKIN_WIDTH * getSkinHeight(opts.format);
@@ -67,7 +85,7 @@ export function makeTranslucentPixelsOpaque(
   for (let p = 0; p < total; p++) {
     const i = p * 4;
     const oldA = buffer[i + 3];
-    const nextA = makeOpaqueAlpha(oldA, pixelWeight(p, total, opts));
+    const nextA = applyAlphaOperationRule(op, oldA, pixelWeight(p, total, opts));
     if (nextA === oldA) continue;
     const r = buffer[i];
     const g = buffer[i + 1];
@@ -86,4 +104,11 @@ export function makeTranslucentPixelsOpaque(
     });
   }
   return changes;
+}
+
+export function makeTranslucentPixelsOpaque(
+  buffer: Uint8ClampedArray,
+  opts: MakeOpaqueOptions,
+): PixelChange[] {
+  return applyAlphaOperationToBuffer(buffer, 'make-opaque', opts);
 }

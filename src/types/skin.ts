@@ -347,7 +347,21 @@ export interface PixelChange {
   newA: number;
 }
 
+export interface PixelBatchPart {
+  layerId: string;
+  changes: PixelChange[];
+  prevIsModified?: boolean;
+  nextIsModified?: boolean;
+}
+
 export type HistoryEntry =
+  | {
+      /** One undo step covering pixel changes on several layers (e.g. all visible raster layers). */
+      kind: 'pixels-batch';
+      id: number;
+      label: string;
+      parts: PixelBatchPart[];
+    }
   | {
       kind: 'pixels';
       id: number;

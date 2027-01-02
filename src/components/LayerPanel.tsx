@@ -936,7 +936,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
         onMergeDown: () => requestMergeDown(layer),
         onMakeOpaque: () => {
           selectLayer(layer.id);
-          useEditorStore.getState().setShowMakeOpaqueDialog(true);
+          useEditorStore.getState().setShowAlphaOperationsDialog(true);
         },
         onClearLayerPixels: () => {
           selectLayer(layer.id);

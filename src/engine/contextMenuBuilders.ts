@@ -1060,7 +1060,7 @@ export function buildLayerRowContextMenu(ctx: LayerRowMenuContext): ContextMenuN
             {
               kind: 'item' as const,
               id: 'layer-make-opaque',
-              label: 'Make Opaque…',
+              label: 'Alpha Operations…',
               icon: 'sliders' as const,
               disabled: ctx.layer.locked,
               onSelect: ctx.onMakeOpaque,

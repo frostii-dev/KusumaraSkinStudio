@@ -1,4 +1,10 @@
-import type { HistoryEntry, LayerSnapshot, PixelChange, SkinLayer } from '../types/skin';
+import type {
+  HistoryEntry,
+  LayerSnapshot,
+  PixelBatchPart,
+  PixelChange,
+  SkinLayer,
+} from '../types/skin';
 
 export type LayerMetaPatch = Partial<
   Pick<
@@ -22,6 +28,11 @@ export type LayerMetaPatch = Partial<
 >;
 
 export type HistoryEntryInput =
+  | {
+      kind: 'pixels-batch';
+      label: string;
+      parts: PixelBatchPart[];
+    }
   | {
       kind: 'pixels';
       label: string;
@@ -157,6 +168,22 @@ export class HistoryManager {
    * Records any structured layer command (add, delete, rename, reorder, merge, flatten, etc.).
    */
   pushEntry(input: HistoryEntryInput): boolean {
+    if (input.kind === 'pixels-batch') {
+      const parts = input.parts
+        .map((part) => ({
+          ...part,
+          changes: part.changes.filter(
+            (c) =>
+              c.oldR !== c.newR ||
+              c.oldG !== c.newG ||
+              c.oldB !== c.newB ||
+              c.oldA !== c.newA,
+          ),
+        }))
+        .filter((part) => part.changes.length > 0);
+      if (parts.length === 0) return false;
+      return this.commit({ kind: 'pixels-batch', id: this.nextId++, label: input.label, parts });
+    }
     if (input.kind === 'pixels') {
       const meaningful = input.changes.filter(
         (c) =>

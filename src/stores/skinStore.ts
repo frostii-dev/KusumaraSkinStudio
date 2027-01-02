@@ -6,6 +6,7 @@ import type {
   LayerBlendMode,
   LayerId,
   LayerSnapshot,
+  PixelBatchPart,
   PixelChange,
   RecolorParams,
   SelectionRect,
@@ -316,6 +317,8 @@ interface SkinStoreState {
     changes: PixelChange[],
     isMask?: boolean,
   ) => void;
+  /** Records pixel changes on several layers as one undoable step. */
+  commitHistoryBatch: (label: string, parts: PixelBatchPart[]) => void;
   undo: () => string | null;
   redo: () => string | null;
 
@@ -1801,6 +1804,36 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     return true;
   },
 
+  commitHistoryBatch: (label, parts) => {
+    const layers = get().layers;
+    const normalized = parts.map((part) => {
+      const target = layers.find((l) => l.id === part.layerId);
+      const prevModified = Boolean(target?.isModified);
+      const isBase = Boolean(target?.isBase);
+      return {
+        layerId: part.layerId,
+        changes: part.changes,
+        ...(isBase ? { prevIsModified: prevModified, nextIsModified: true } : {}),
+      };
+    });
+    const added = historyManager.pushEntry({ kind: 'pixels-batch', label, parts: normalized });
+    if (!added) return;
+    const markModified = new Set(
+      normalized.filter((p) => p.nextIsModified).map((p) => p.layerId),
+    );
+    const counts = historyManager.getCounts();
+    set((s) => ({
+      layers: s.layers.map((l) =>
+        markModified.has(l.id) && !l.isModified ? { ...l, isModified: true } : l,
+      ),
+      textureVersion: s.textureVersion + 1,
+      undoCount: counts.undoCount,
+      redoCount: counts.redoCount,
+      lastHistoryLabel: counts.lastLabel,
+      hasUnsavedChanges: true,
+    }));
+  },
+
   commitHistory: (label, layerId, changes, isMask = false) => {
     const target = get().layers.find((l) => l.id === layerId);
     const isBase = !isMask && Boolean(target?.isBase);
@@ -1836,6 +1869,26 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const counts = historyManager.getCounts();
 
     switch (entry.kind) {
+      case 'pixels-batch': {
+        for (const part of entry.parts) {
+          const buf = layerBuffers.get(part.layerId);
+          if (buf) applyHistoryChanges(buf, part.changes, 'undo');
+        }
+        set((s) => ({
+          layers: s.layers.map((l) => {
+            const part = entry.parts.find((p) => p.layerId === l.id);
+            return part && part.prevIsModified !== undefined
+              ? { ...l, isModified: part.prevIsModified }
+              : l;
+          }),
+          textureVersion: s.textureVersion + 1,
+          undoCount: counts.undoCount,
+          redoCount: counts.redoCount,
+          lastHistoryLabel: counts.lastLabel,
+          hasUnsavedChanges: true,
+        }));
+        break;
+      }
       case 'pixels': {
         const buf = entry.isMask
           ? layerMasks.get(entry.layerId)
@@ -2006,6 +2059,26 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
     const counts = historyManager.getCounts();
 
     switch (entry.kind) {
+      case 'pixels-batch': {
+        for (const part of entry.parts) {
+          const buf = layerBuffers.get(part.layerId);
+          if (buf) applyHistoryChanges(buf, part.changes, 'redo');
+        }
+        set((s) => ({
+          layers: s.layers.map((l) => {
+            const part = entry.parts.find((p) => p.layerId === l.id);
+            return part && part.nextIsModified !== undefined
+              ? { ...l, isModified: part.nextIsModified }
+              : l;
+          }),
+          textureVersion: s.textureVersion + 1,
+          undoCount: counts.undoCount,
+          redoCount: counts.redoCount,
+          lastHistoryLabel: counts.lastLabel,
+          hasUnsavedChanges: true,
+        }));
+        break;
+      }
       case 'pixels': {
         const buf = entry.isMask
           ? layerMasks.get(entry.layerId)

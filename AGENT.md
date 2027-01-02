@@ -600,13 +600,13 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 6. **Verified** (production build, `/tmp/pw/bg-new.mjs`): SV drags (synthetic and real mouse), hue drag (ends at 359, no snap-back), valid HEX and RGB entry, 10 open/close cycles, Escape closes only the picker and leaves the parent panel open, no console warnings or errors.
 7. **Not yet tested**: low-end hardware, touch input, and a mid-drag screenshot of the 3D background. Both were on the plan but not run.
 
-## Make Opaque (Alpha Editing) (`src/engine/alphaRule.ts`, `src/engine/alphaOps.ts`, `src/engine/alphaWorkflow.ts`, `src/engine/adjustmentCompositor.ts`, `src/components/MakeOpaqueDialog.tsx`)
+## Make Opaque (Alpha Editing) (`src/engine/alphaRule.ts`, `src/engine/alphaOps.ts`, `src/engine/alphaWorkflow.ts`, `src/engine/adjustmentCompositor.ts`, `src/components/AlphaOperationsDialog.tsx`)
 
 - **Rule** (`makeOpaqueAlpha(alpha, weight)`): alpha 1–254 moves to 255. Alpha 0 and 255 are never changed. RGB is kept (straight alpha). An optional weight in 0..1 scales the change, which is how selection and layer-mask coverage are applied.
 - **Raster apply** (`makeTranslucentPixelsOpaque`): writes alpha only on the active layer. Scope is the whole layer or the current selection. Selection bounds and the layer mask are respected. The result is one `commitHistory` entry holding the old RGBA for every changed pixel, so undo restores the original data exactly.
 - **Preview**: `countMakeOpaqueCandidates` counts pixels that would change without mutating the buffer. The dialog shows this count before applying.
 - **Non-destructive**: an `alpha` adjustment layer (Make Opaque) uses the same `makeOpaqueAlpha` rule inside `applyAdjustmentLayerToBuffer`. It honors layer opacity and the mask, and the source layer is unchanged.
-- **Entry points**: layer right-click menu "Make Opaque…" (raster layers only) opens `MakeOpaqueDialog`. The layer stack menu has "New Make Opaque Layer".
+- **Entry points**: layer right-click menu "Alpha Operations…" (raster layers only) opens `AlphaOperationsDialog`. The layer stack menu has "New Make Opaque Layer".
 - **Project format**: `alpha` is in the adjustment-type whitelist in `projectFormat.ts`.
 - **Tests**: `src/engine/alphaOps.test.ts` covers the rule, weight scaling, alpha 0 preservation, selection scope, layer-mask blocking, undo reversal, and the adjustment layer.
 - **Not implemented**: a separate "only partially transparent" toggle. The rule already leaves alpha 255 unchanged, so "all visible" and "partial only" give the same result.
@@ -640,3 +640,24 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 - **Tests**: `src/engine/partLayerVisibility.test.ts` covers the four inner/outer combinations per part, that single-part and single-layer changes leave all others untouched, the global per-layer actions, the whole-part toggle, reset, and the project round trip.
 - **Browser check**: `/tmp/pw/parts-ui.mjs` (production build) toggled individual inner and outer parts, hid and showed each layer type globally, and reset. Button states matched expectations, with no console messages.
 - **Not verified**: per-pixel rendering of every part in a screenshot, model switching and skin replacement in the browser, and context-menu per-part toggles in the browser. These are covered only by the unit tests and code review.
+
+## Alpha Operations: Make Opaque, Remove Translucency, Remove All Transparency (`src/engine/alphaRule.ts`, `src/engine/alphaOps.ts`, `src/engine/alphaWorkflow.ts`, `src/engine/HistoryManager.ts`, `src/stores/skinStore.ts`, `src/components/AlphaOperationsDialog.tsx`)
+
+All three operations change alpha only. RGB is stored exactly as before, and dimensions and UV mapping are unchanged.
+
+| Operation | Alpha 0 | Alpha 1–254 | Alpha 255 |
+|---|---|---|---|
+| Make Opaque | unchanged | becomes 255 | unchanged |
+| Remove Translucency | unchanged | becomes 0 | unchanged |
+| Remove All Transparency | becomes 255 | becomes 255 | unchanged |
+
+- **Rules**: `applyAlphaOperationRule(op, alpha, weight)` in `alphaRule.ts`. The optional weight (0..1) scales the move. It is how selection and layer-mask coverage apply. Weight 0 changes nothing.
+- **Raster path**: `applyAlphaOperationToBuffer` in `alphaOps.ts` writes alpha in place and returns `PixelChange[]`. `countAlphaOperationCandidates` gives the preview count without writing.
+- **Scopes** (`AlphaScope`): `layer` (active raster layer), `selection` (active layer, limited to the selection and its mask), and `all-visible` (every visible, unlocked raster layer, with each layer's own mask). Locked, hidden, and adjustment layers are skipped. Masks are never modified.
+- **Undo/redo**: one history entry per operation. Single-layer scopes use the existing `pixels` entry. All visible layers use a new `pixels-batch` entry, which stores one change list per layer. Undo and redo restore each layer's original alpha and its `isModified` flag.
+- **Dialog**: "Alpha Operations" lists the three operations with tooltips. Remove All Transparency shows a red warning that invisible pixels (often black) will appear. A live count shows how many pixels would change. Nothing is applied until Apply. "Add Alpha Layer (non-destructive)" is offered for Make Opaque only.
+- **Non-destructive scope**: the Alpha adjustment layer supports Make Opaque only. Remove Translucency and Remove All Transparency are raster-only, so they always write to the layer's pixels and are undoable.
+- **Tests**: `src/engine/alphaOperations.test.ts` checks exact results for alpha 0, 1, 127, 254, and 255 for each operation. It also checks that RGB is unchanged, counts against a brute-force recount, weights, selection and mask limits, and the all-visible batch (visible layers change, locked layers do not, one undo restores all layers, redo reapplies).
+- **Browser check**: `/tmp/pw/alpha-ui.mjs` opened the dialog from the layer menu and confirmed the three operations, the warning, and the scope controls. No console messages.
+- **Not verified**: applying the operations in the browser and checking the result pixels; Remove Translucency on a layer with real translucent pixels.
+
