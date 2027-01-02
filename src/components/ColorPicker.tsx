@@ -105,10 +105,27 @@ const CustomPaletteGrid = React.memo<{
 ));
 CustomPaletteGrid.displayName = 'CustomPaletteGrid';
 
-export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
+export interface ColorPickerProps {
+  /** Shared foreground picker pane (uncontrolled mode only). */
+  pane?: WorkspacePaneId;
+  /**
+   * Controlled mode (e.g. Custom Background). When `value` is provided the picker edits
+   * that color instead of the shared foreground color, and foreground-only tools
+   * (eyedropper, paste, recent, palette) are hidden.
+   */
+  value?: string;
+  /** Receives rAF-throttled transient colors during drags (controlled mode). */
+  onPreview?: (hex: string) => void;
+  /** Receives the committed color (controlled mode). */
+  onCommit?: (hex: string) => void;
+}
+
+export const ColorPicker: React.FC<ColorPickerProps> = ({ pane, value, onPreview, onCommit }) => {
   const activePane = useEditorStore((s) => s.activePane);
   const targetPane = pane ?? activePane;
-  const primaryColor = useToolStore((s) => s.primaryColor);
+  const storePrimaryColor = useToolStore((s) => s.primaryColor);
+  const controlled = value !== undefined;
+  const primaryColor = controlled ? value : storePrimaryColor;
   const activeTool = useToolStore((s) =>
     targetPane === '3d' ? s.activeTool3d : s.activeTool2d,
   );
@@ -127,6 +144,16 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
   const [hsv, setHsv] = useState(() => rgbToHsv(initialRgba.r, initialRgba.g, initialRgba.b));
   const [hexInput, setHexInput] = useState(primaryColor.toUpperCase());
   const [copied, setCopied] = useState(false);
+
+  // Latest props/state readable from stable callbacks and rAF without re-creating them
+  const controlledRef = useRef(controlled);
+  controlledRef.current = controlled;
+  const onPreviewRef = useRef(onPreview);
+  onPreviewRef.current = onPreview;
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
+  const primaryRef = useRef(primaryColor);
+  primaryRef.current = primaryColor;
 
   // Refs for zero-re-render 60fps imperative drag updates
   const svBoxRef = useRef<HTMLDivElement>(null);
@@ -167,7 +194,7 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
       previewSwatchRef.current.style.backgroundColor = hex;
       previewSwatchRef.current.setAttribute(
         'aria-label',
-        `Current foreground color ${hex.toUpperCase()}`,
+        `${controlledRef.current ? 'Current color' : 'Current foreground color'} ${hex.toUpperCase()}`,
       );
     }
     if (previewHexTextRef.current) {
@@ -189,8 +216,13 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
       hueInputRef.current.value = String(Math.round(h));
     }
 
-    // Broadcast transient color to swatches & 2D/3D brush cursor overlays ONLY (zero React re-renders!)
-    colorPreviewBus.emit(hex);
+    // Broadcast transient color. Controlled pickers publish to their own channel; the shared
+    // foreground picker feeds swatches & 2D/3D brush cursor overlays (zero React re-renders).
+    if (controlledRef.current) {
+      onPreviewRef.current?.(hex);
+    } else {
+      colorPreviewBus.emit(hex);
+    }
   }, []);
 
   const scheduleTransientHsv = useCallback(
@@ -208,6 +240,17 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
     [paintDomFromHsv],
   );
 
+  const applyColor = useCallback(
+    (hex: string, recordRecent: boolean) => {
+      if (controlledRef.current) {
+        onCommitRef.current?.(hex);
+      } else {
+        setPrimaryColor(hex, recordRecent);
+      }
+    },
+    [setPrimaryColor],
+  );
+
   const commitLiveColor = useCallback(
     (recordRecent = true) => {
       if (rafIdRef.current !== null) {
@@ -222,18 +265,25 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
       const finalHex = liveHexRef.current;
       setHsv(hsvRef.current);
       setHexInput(finalHex.toUpperCase());
+      if (controlledRef.current) {
+        if (finalHex !== primaryRef.current.toLowerCase()) applyColor(finalHex, recordRecent);
+        return;
+      }
       colorPreviewBus.clear();
       if (finalHex !== useToolStore.getState().primaryColor.toLowerCase()) {
         setPrimaryColor(finalHex, recordRecent);
       }
     },
-    [paintDomFromHsv, setPrimaryColor],
+    [paintDomFromHsv, setPrimaryColor, applyColor],
   );
 
   // Sync external color updates (eyedropper, swap, swatch click, presets)
   useEffect(() => {
     if (draggingSvRef.current || draggingHueRef.current) return;
     const normalized = primaryColor.toLowerCase();
+    // Our own commit already synced local state; re-deriving HSV from 8-bit RGB here would
+    // lose hue at low brightness/saturation and snap the hue slider.
+    if (normalized === liveHexRef.current) return;
     liveHexRef.current = normalized;
     const nextRgba = hexToRgba(normalized);
     const nextHsv = rgbToHsv(nextRgba.r, nextRgba.g, nextRgba.b);
@@ -340,7 +390,7 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
     if (isValidHex(upper)) {
       const normalized = upper.startsWith('#') ? upper : `#${upper}`;
       const c = hexToRgba(normalized);
-      setPrimaryColor(rgbToHex(c.r, c.g, c.b), false);
+      applyColor(rgbToHex(c.r, c.g, c.b), false);
     }
   };
 
@@ -350,7 +400,7 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
     const clamped = Math.max(0, Math.min(255, num));
     const current = hexToRgba(liveHexRef.current);
     const next = { ...current, [channel]: clamped };
-    setPrimaryColor(rgbToHex(next.r, next.g, next.b), false);
+    applyColor(rgbToHex(next.r, next.g, next.b), false);
   };
 
   const handleCopyHex = async () => {
@@ -373,7 +423,7 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
         showToast('Clipboard does not contain a valid HEX color', 'error');
         return;
       }
-      setPrimaryColor(parsed, true);
+      applyColor(parsed, true);
       showToast(`Applied ${parsed.toUpperCase()}`, 'success');
     } catch {
       showToast('Paste unavailable — type HEX directly in the input', 'neutral');
@@ -461,7 +511,7 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
           <div
             ref={previewSwatchRef}
             data-testid="color-picker-swatch"
-            aria-label={`Current foreground color ${primaryColor.toUpperCase()}`}
+            aria-label={`${controlled ? 'Current color' : 'Current foreground color'} ${primaryColor.toUpperCase()}`}
             onContextMenu={(e) => openColorMenu(e, 'foreground', liveHexRef.current)}
             className="h-6 w-6 shrink-0 rounded-none border border-[#e8ecf2]/70 shadow-sm"
             style={{ backgroundColor: primaryColor }}
@@ -476,30 +526,32 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => {
-                  setToolForPane(targetPane, 'eyedropper');
-                  if (targetPane === '3d') setInteractionMode('paint');
-                }}
-                aria-label="Eyedropper tool (I)"
-                aria-pressed={activeTool === 'eyedropper'}
-                className={cn(
-                  'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
-                  activeTool === 'eyedropper'
-                    ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
-                    : 'border-transparent text-[#8f98a6] hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2]',
-                )}
-              >
-                <Pipette className="h-3.5 w-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <TooltipLabel label="Eyedropper" shortcut="I" />
-            </TooltipContent>
-          </Tooltip>
+          {!controlled && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolForPane(targetPane, 'eyedropper');
+                    if (targetPane === '3d') setInteractionMode('paint');
+                  }}
+                  aria-label="Eyedropper tool (I)"
+                  aria-pressed={activeTool === 'eyedropper'}
+                  className={cn(
+                    'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                    activeTool === 'eyedropper'
+                      ? 'border-[#84cc16]/75 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                      : 'border-transparent text-[#8f98a6] hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                  )}
+                >
+                  <Pipette className="h-3.5 w-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel label="Eyedropper" shortcut="I" />
+              </TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -519,21 +571,23 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
               <TooltipLabel label={copied ? 'Copied!' : 'Copy HEX Value'} />
             </TooltipContent>
           </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={handlePasteHex}
-                aria-label="Paste HEX color"
-                className="flex h-6 w-6 items-center justify-center rounded-none border border-transparent text-[#8f98a6] transition-colors hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
-              >
-                <ClipboardPaste className="h-3.5 w-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <TooltipLabel label="Paste HEX Value" />
-            </TooltipContent>
-          </Tooltip>
+          {!controlled && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={handlePasteHex}
+                  aria-label="Paste HEX color"
+                  className="flex h-6 w-6 items-center justify-center rounded-none border border-transparent text-[#8f98a6] transition-colors hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                <TooltipLabel label="Paste HEX Value" />
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
 
@@ -625,20 +679,24 @@ export const ColorPicker: React.FC<{ pane?: WorkspacePaneId }> = ({ pane }) => {
         ))}
       </div>
 
-      <RecentColorsGrid
-        recentColors={recentColors}
-        onSelect={handleSelectSwatch}
-        onSwatchContextMenu={(e, hex) => openColorMenu(e, 'recent', hex)}
-      />
+      {!controlled && (
+        <>
+          <RecentColorsGrid
+            recentColors={recentColors}
+            onSelect={handleSelectSwatch}
+            onSwatchContextMenu={(e, hex) => openColorMenu(e, 'recent', hex)}
+          />
 
-      <CustomPaletteGrid
-        customPalette={customPalette}
-        activeHex={primaryColor}
-        onSelect={handleSelectSwatch}
-        onRemove={handleRemovePalette}
-        onAddCurrent={handleAddCurrent}
-        onSwatchContextMenu={(e, hex) => openColorMenu(e, 'palette', hex)}
-      />
+          <CustomPaletteGrid
+            customPalette={customPalette}
+            activeHex={primaryColor}
+            onSelect={handleSelectSwatch}
+            onRemove={handleRemovePalette}
+            onAddCurrent={handleAddCurrent}
+            onSwatchContextMenu={(e, hex) => openColorMenu(e, 'palette', hex)}
+          />
+        </>
+      )}
     </div>
   );
 };

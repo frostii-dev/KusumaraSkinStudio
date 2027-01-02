@@ -451,6 +451,7 @@ export class SkinRenderer {
   private readonly targetLeftArmPos = new THREE.Vector3();
   private targetRootY = 0;
   private readonly _tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly customBackgroundColor = new THREE.Color();
 
   private animationMode: AnimationMode = 'none';
   private animationPlaying = true;
@@ -1296,6 +1297,17 @@ export class SkinRenderer {
     this.baseTexture.needsUpdate = true;
     this.outerTexture.needsUpdate = true;
 
+    this.requestRender();
+  }
+
+  /**
+   * Recolors the scene background for a transient custom-background drag preview.
+   * Reuses one THREE.Color so dragging does not allocate per pointer move.
+   */
+  public previewCustomBackground(hex: string): void {
+    this.customBackgroundColor.set(hex);
+    this.scene.background = this.customBackgroundColor;
+    this.renderer.setClearColor(this.customBackgroundColor, 1);
     this.requestRender();
   }
 

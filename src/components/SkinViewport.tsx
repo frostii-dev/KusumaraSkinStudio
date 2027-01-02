@@ -51,6 +51,7 @@ import { Tooltip, TooltipContent, TooltipLabel, TooltipTrigger } from './ui/tool
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { PaneColorPickerButton } from './PaneColorPickerButton';
+import { backgroundPreviewBus } from '../engine/backgroundPreviewBus';
 import { BrushSettingsPanel } from './BrushSettingsPanel';
 import { PoseSelector } from './PoseSelector';
 import { PartsVisibilityPanel } from './PartsVisibilityPanel';
@@ -388,6 +389,22 @@ export const SkinViewport: React.FC = () => {
       renderer.setOrbitEnabled(true);
     }
   }, [viewport, activeUvRegion]);
+
+  // Transient custom-background drag preview: recolor the scene directly, no store writes
+  useEffect(() => {
+    return backgroundPreviewBus.subscribe((hex) => {
+      const renderer = rendererRef.current;
+      if (!renderer) return;
+      if (hex) {
+        renderer.previewCustomBackground(hex);
+      } else {
+        renderer.updateViewportSettings(
+          useEditorStore.getState().viewport,
+          useSkinStore.getState().activeUvRegion,
+        );
+      }
+    });
+  }, []);
 
   // Sync independent body part visibility immediately
   useEffect(() => {
