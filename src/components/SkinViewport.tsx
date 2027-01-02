@@ -1170,175 +1170,13 @@ export const SkinViewport: React.FC = () => {
       onContextMenu={(e) => e.preventDefault()}
       className="relative flex h-full w-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#121417]"
     >
-      {/* Dedicated 3D Top Toolbar */}
-      <div
-        data-toolbar="3d"
-        onContextMenu={handle3dToolbarContextMenu}
-        className="flex min-h-[5.6rem] shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
-      >
-        {/* Navigation & Paint Mode */}
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <SegmentedGroup
-            role="group"
-            aria-label="3D viewport interaction mode"
-          >
-            {INTERACTION_MODES.map((m) => {
-              const active = viewport.interactionMode === m.id;
-              return (
-                <Tooltip key={m.id}>
-                  <TooltipTrigger asChild>
-                    <SegmentedButton
-                      size="xs"
-                      selected={active}
-                      tone={m.id === 'paint' ? 'lime' : 'neutral'}
-                      data-mode-3d={m.id}
-                      onClick={() => {
-                        setActivePane('3d');
-                        setInteractionMode(m.id);
-                      }}
-                      aria-pressed={active}
-                      aria-label={`3D ${m.label} mode`}
-                    >
-                      {m.icon}
-                      <span>{m.label}</span>
-                    </SegmentedButton>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    <TooltipLabel label={m.label} description={m.title} />
-                  </TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </SegmentedGroup>
-
-          <div className="h-4 w-px bg-[#2b303a] shrink-0" />
-
-          {/* Strictly the 7 3D Painting Tools */}
-          <div
-            role="group"
-            aria-label="3D painting tools"
-            className="flex items-center gap-0.5"
-          >
-            {TOOLS_3D.map((toolId) => {
-              const meta = TOOL_3D_META[toolId];
-              const isSelected = activeTool3d === toolId;
-              const isActivePaint =
-                isSelected && viewport.interactionMode === 'paint';
-              return (
-                <Tooltip key={toolId}>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      data-tool-3d={toolId}
-                      onClick={() => handleSelect3DTool(toolId)}
-                      onContextMenu={(e) => handle3dToolButtonContextMenu(e, meta)}
-                      aria-label={`3D ${meta.label} (${meta.shortcut})`}
-                      aria-pressed={isSelected}
-                      className={cn(
-                        'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
-                        isActivePaint
-                          ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
-                          : isSelected
-                            ? 'border-[#4a5568] bg-[#232832] text-[#e8ecf2] shadow-[inset_0_-2px_0_0_#98a2b1]'
-                            : 'border-transparent text-[#8f98a6] hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2]',
-                      )}
-                    >
-                      {meta.icon}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    <TooltipLabel label={meta.label} shortcut={meta.shortcut} />
-                  </TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 3D Contextual Brush Settings + Synchronized Color Picker */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <Tooltip open={settingsOpen ? false : undefined}>
-              <PopoverTrigger asChild>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    data-brush-settings-trigger="3d"
-                    aria-label="3D tool settings"
-                    aria-expanded={settingsOpen}
-                    className={cn(
-                      'flex h-6 items-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
-                      settingsOpen
-                        ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
-                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
-                    )}
-                  >
-                    <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                    <span>{activeCap3d.label}</span>
-                    {activeCap3d.hasSize && (
-                      <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
-                        {toolSettings3d.brushSize}px
-                      </span>
-                    )}
-                  </button>
-                </TooltipTrigger>
-              </PopoverTrigger>
-              <TooltipContent side="bottom">
-                <TooltipLabel label={`${activeCap3d.label} Settings`} description="Configure 3D painting options" />
-              </TooltipContent>
-            </Tooltip>
-            <PopoverContent
-              side="bottom"
-              align="end"
-              sideOffset={8}
-              data-brush-settings-popover="3d"
-              className="w-[272px] max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto p-3"
-            >
-              <div className="mb-2 flex items-center justify-between border-b border-[#262b34] pb-1.5">
-                <span className="text-[11px] font-semibold text-[#e8ecf2]">
-                  {activeCap3d.label}
-                </span>
-                <span className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#7b8594]">
-                  3D Tool
-                </span>
-              </div>
-              <BrushSettingsPanel pane="3d" tool={activeTool3d} />
-            </PopoverContent>
-          </Popover>
-
-          <PaneColorPickerButton pane="3d" side="bottom" align="end" compact />
-        </div>
-      </div>
-
-      {/* Unobstructed 3D WebGL Canvas */}
-      <div
-        className={cn(
-          'relative min-h-0 flex-1 overflow-hidden',
-          viewport.backgroundPreset === 'checker' ? 'checkerboard-dark' : 'bg-[#121417]',
-        )}
-      >
-        <div
-          ref={mountRef}
-          data-testid="skin-3d-canvas"
-          onContextMenu={handle3dViewportContextMenu}
-          className={cn(
-            'absolute inset-0 h-full w-full',
-            viewport.interactionMode === 'paint'
-              ? 'cursor-crosshair'
-              : viewport.interactionMode === 'zoom'
-                ? 'cursor-ns-resize'
-                : 'cursor-grab active:cursor-grabbing',
-          )}
-        />
-      </div>
-
       {/* Dedicated 3D Character & View Controls Dock */}
       <div
         data-dock="3d"
         data-pose={viewport.pose}
         data-animation-mode={animationMode}
         onContextMenu={handle3dToolbarContextMenu}
-        className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#2b303a] bg-[#16191e] px-2.5 py-1"
+        className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         {/* Character Controls & 3D View Controls in a single unified wrap bar */}
         {/* Classic / Slim Model Switch */}
@@ -1521,7 +1359,8 @@ export const SkinViewport: React.FC = () => {
             </Tooltip>
           </SegmentedGroup>
 
-          {/* Inner / Outer UV Region Target + Active Photoshop Layer Badge */}
+          <div className="mx-0.5 h-4 w-px bg-[#2b303a] shrink-0" />
+        {/* Inner / Outer UV Region Target + Active Photoshop Layer Badge */}
           <SegmentedGroup>
             {(['base', 'outer'] as const).map((regionId) => {
               const isSelected = activeUvRegion === regionId;
@@ -1586,7 +1425,8 @@ export const SkinViewport: React.FC = () => {
             )}
           </SegmentedGroup>
 
-          {/* Individual Body Part Visibility Popover */}
+          <div className="mx-0.5 h-4 w-px bg-[#2b303a] shrink-0" />
+        {/* Individual Body Part Visibility Popover */}
           <Popover>
             <Tooltip>
               <PopoverTrigger asChild>
@@ -1626,7 +1466,8 @@ export const SkinViewport: React.FC = () => {
             </PopoverContent>
           </Popover>
 
-          {/* Cape Gallery & 3D Preview Launcher */}
+          <div className="mx-0.5 h-4 w-px bg-[#2b303a] shrink-0" />
+        {/* Cape Gallery & 3D Preview Launcher */}
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -1670,8 +1511,9 @@ export const SkinViewport: React.FC = () => {
             </TooltipContent>
           </Tooltip>
 
+        <div className="mx-0.5 h-4 w-px bg-[#2b303a] shrink-0" />
         {/* 3D View Controls: 3D Pixel Grid, View/Lighting/Background/Camera Settings, Fit, Reset */}
-        <div className="ml-auto flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -1758,6 +1600,168 @@ export const SkinViewport: React.FC = () => {
           </Tooltip>
         </div>
       </div>
+      {/* Dedicated 3D Top Toolbar */}
+      <div
+        data-toolbar="3d"
+        onContextMenu={handle3dToolbarContextMenu}
+        className="flex min-h-[5.6rem] shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
+      >
+        {/* Navigation & Paint Mode */}
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <SegmentedGroup
+            role="group"
+            aria-label="3D viewport interaction mode"
+          >
+            {INTERACTION_MODES.map((m) => {
+              const active = viewport.interactionMode === m.id;
+              return (
+                <Tooltip key={m.id}>
+                  <TooltipTrigger asChild>
+                    <SegmentedButton
+                      size="xs"
+                      selected={active}
+                      tone={m.id === 'paint' ? 'lime' : 'neutral'}
+                      data-mode-3d={m.id}
+                      onClick={() => {
+                        setActivePane('3d');
+                        setInteractionMode(m.id);
+                      }}
+                      aria-pressed={active}
+                      aria-label={`3D ${m.label} mode`}
+                    >
+                      {m.icon}
+                      <span>{m.label}</span>
+                    </SegmentedButton>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    <TooltipLabel label={m.label} description={m.title} />
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })}
+          </SegmentedGroup>
+
+          <div className="h-4 w-px bg-[#2b303a] shrink-0" />
+
+          {/* Strictly the 7 3D Painting Tools */}
+          <div
+            role="group"
+            aria-label="3D painting tools"
+            className="flex items-center gap-0.5"
+          >
+            {TOOLS_3D.map((toolId) => {
+              const meta = TOOL_3D_META[toolId];
+              const isSelected = activeTool3d === toolId;
+              const isActivePaint =
+                isSelected && viewport.interactionMode === 'paint';
+              return (
+                <Tooltip key={toolId}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-tool-3d={toolId}
+                      onClick={() => handleSelect3DTool(toolId)}
+                      onContextMenu={(e) => handle3dToolButtonContextMenu(e, meta)}
+                      aria-label={`3D ${meta.label} (${meta.shortcut})`}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        'flex h-6 w-6 items-center justify-center rounded-none border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                        isActivePaint
+                          ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                          : isSelected
+                            ? 'border-[#4a5568] bg-[#232832] text-[#e8ecf2] shadow-[inset_0_-2px_0_0_#98a2b1]'
+                            : 'border-transparent text-[#8f98a6] hover:border-[#2b303a] hover:bg-[#242931] hover:text-[#e8ecf2]',
+                      )}
+                    >
+                      {meta.icon}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    <TooltipLabel label={meta.label} shortcut={meta.shortcut} />
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3D Contextual Brush Settings + Synchronized Color Picker */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
+            <Tooltip open={settingsOpen ? false : undefined}>
+              <PopoverTrigger asChild>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-brush-settings-trigger="3d"
+                    aria-label="3D tool settings"
+                    aria-expanded={settingsOpen}
+                    className={cn(
+                      'flex h-6 items-center gap-1 rounded-none border px-2 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#84cc16]',
+                      settingsOpen
+                        ? 'border-[#84cc16]/80 bg-[#1c2418] text-[#bef264] shadow-[inset_0_-2px_0_0_#84cc16]'
+                        : 'border-[#2b303a] bg-[#121417] text-[#c5ccd7] hover:border-[#3e4654] hover:bg-[#1a1e24] hover:text-[#e8ecf2]',
+                    )}
+                  >
+                    <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                    <span>{activeCap3d.label}</span>
+                    {activeCap3d.hasSize && (
+                      <span className="font-[var(--font-mono)] text-[10px] tabular-nums text-[#8f98a6]">
+                        {toolSettings3d.brushSize}px
+                      </span>
+                    )}
+                  </button>
+                </TooltipTrigger>
+              </PopoverTrigger>
+              <TooltipContent side="bottom">
+                <TooltipLabel label={`${activeCap3d.label} Settings`} description="Configure 3D painting options" />
+              </TooltipContent>
+            </Tooltip>
+            <PopoverContent
+              side="bottom"
+              align="end"
+              sideOffset={8}
+              data-brush-settings-popover="3d"
+              className="w-[272px] max-w-[calc(100vw-24px)] max-h-[70vh] overflow-y-auto p-3"
+            >
+              <div className="mb-2 flex items-center justify-between border-b border-[#262b34] pb-1.5">
+                <span className="text-[11px] font-semibold text-[#e8ecf2]">
+                  {activeCap3d.label}
+                </span>
+                <span className="font-[var(--font-mono)] text-[10px] uppercase tabular-nums text-[#7b8594]">
+                  3D Tool
+                </span>
+              </div>
+              <BrushSettingsPanel pane="3d" tool={activeTool3d} />
+            </PopoverContent>
+          </Popover>
+
+          <PaneColorPickerButton pane="3d" side="bottom" align="end" compact />
+        </div>
+      </div>
+
+      {/* Unobstructed 3D WebGL Canvas */}
+      <div
+        className={cn(
+          'relative min-h-0 flex-1 overflow-hidden',
+          viewport.backgroundPreset === 'checker' ? 'checkerboard-dark' : 'bg-[#121417]',
+        )}
+      >
+        <div
+          ref={mountRef}
+          data-testid="skin-3d-canvas"
+          onContextMenu={handle3dViewportContextMenu}
+          className={cn(
+            'absolute inset-0 h-full w-full',
+            viewport.interactionMode === 'paint'
+              ? 'cursor-crosshair'
+              : viewport.interactionMode === 'zoom'
+                ? 'cursor-ns-resize'
+                : 'cursor-grab active:cursor-grabbing',
+          )}
+        />
+      </div>
+
     </section>
   );
 };
