@@ -3,6 +3,7 @@ import type {
   AnimationMode,
   BackgroundPreset,
   BodyPartId,
+  BodyPartLayerVisibility,
   BodyPartVisibility,
   CameraViewPreset,
   CharacterPose,
@@ -16,7 +17,11 @@ import type {
 } from '../types/skin';
 import {
   createAllPartsVisibility,
-  createDefaultPartVisibility,
+  createDefaultPartLayerVisibility,
+  getAnyLayerVisibility,
+  setLayerKindForAllParts,
+  setPartLayerVisibility,
+  type BodyPartLayerKind,
 } from '../engine/partVisibility';
 import {
   DEFAULT_LIGHTING_SETTINGS,
@@ -48,7 +53,8 @@ interface EditorStoreState {
   // 3D Character Pane View State
   lighting: LightingSettings;
   viewport: ViewportSettings;
-  partVisibility: BodyPartVisibility;
+  /** Per-part visibility for the inner (base) and outer (overlay) layers. 3D preview only. */
+  partLayerVisibility: BodyPartLayerVisibility;
   cameraRequest: { preset: CameraViewPreset; seq: number };
   zoom3dRequest: { factor: number; seq: number };
 
@@ -93,9 +99,15 @@ interface EditorStoreState {
   setBackgroundPreset: (preset: BackgroundPreset) => void;
   setInteractionMode: (mode: ViewportInteractionMode) => void;
   setPose: (pose: CharacterPose) => void;
+  /** Whole-part toggle (both layers). Used by the 3D context menu. */
   togglePartVisibility: (part: BodyPartId) => void;
   showAllParts: () => void;
   hideAllParts: () => void;
+  togglePartLayerVisibility: (kind: BodyPartLayerKind, part: BodyPartId) => void;
+  /** Sets every part of one layer kind; the other kind is not affected. */
+  setLayerKindVisibility: (kind: BodyPartLayerKind, visible: boolean) => void;
+  resetPartLayerVisibility: () => void;
+  setPartLayerVisibilityState: (visibility: BodyPartLayerVisibility) => void;
 
   setAnimationMode: (mode: AnimationMode) => void;
   setAnimationPlaying: (playing: boolean) => void;
@@ -145,7 +157,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
   lighting: { ...DEFAULT_LIGHTING_SETTINGS },
   viewport: { ...DEFAULT_VIEWPORT_SETTINGS },
-  partVisibility: createDefaultPartVisibility(),
+  partLayerVisibility: createDefaultPartLayerVisibility(),
   cameraRequest: { preset: 'default', seq: 0 },
   zoom3dRequest: { factor: 1, seq: 0 },
 
@@ -222,16 +234,51 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
     })),
 
   togglePartVisibility: (part) =>
-    set((s) => ({
-      partVisibility: {
-        ...s.partVisibility,
-        [part]: !s.partVisibility[part],
+    set((s) => {
+      const next = !getAnyLayerVisibility(s.partLayerVisibility)[part];
+      return {
+        partLayerVisibility: {
+          inner: { ...s.partLayerVisibility.inner, [part]: next },
+          outer: { ...s.partLayerVisibility.outer, [part]: next },
+        },
+      };
+    }),
+
+  showAllParts: () =>
+    set({
+      partLayerVisibility: {
+        inner: createAllPartsVisibility(true),
+        outer: createAllPartsVisibility(true),
       },
+    }),
+
+  hideAllParts: () =>
+    set({
+      partLayerVisibility: {
+        inner: createAllPartsVisibility(false),
+        outer: createAllPartsVisibility(false),
+      },
+    }),
+
+  togglePartLayerVisibility: (kind, part) =>
+    set((s) => ({
+      partLayerVisibility: setPartLayerVisibility(
+        s.partLayerVisibility,
+        kind,
+        part,
+        !s.partLayerVisibility[kind][part],
+      ),
     })),
 
-  showAllParts: () => set({ partVisibility: createAllPartsVisibility(true) }),
+  setLayerKindVisibility: (kind, visible) =>
+    set((s) => ({
+      partLayerVisibility: setLayerKindForAllParts(s.partLayerVisibility, kind, visible),
+    })),
 
-  hideAllParts: () => set({ partVisibility: createAllPartsVisibility(false) }),
+  resetPartLayerVisibility: () =>
+    set({ partLayerVisibility: createDefaultPartLayerVisibility() }),
+
+  setPartLayerVisibilityState: (visibility) => set({ partLayerVisibility: visibility }),
 
   setAnimationMode: (animationMode) =>
     set((s) => {

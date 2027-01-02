@@ -10,10 +10,13 @@ import type {
   LayerId,
   LightingPreset,
   RecolorParams,
+  BodyPartId,
+  BodyPartLayerVisibility,
   SkinFormat,
   SkinLayer,
   SkinModelType,
 } from '../types/skin';
+import { ALL_PART_IDS, createDefaultPartLayerVisibility } from './partVisibility';
 import { SKIN_WIDTH, createEmptyLayerBuffer, getSkinHeight } from './SkinTexture';
 import { VALID_BLEND_MODES, compositeLayerStack } from './layerCompositor';
 import { findBaseLayer, normalizeSingleBaseLayer } from './baseLayer';
@@ -70,6 +73,8 @@ export interface ProjectEditorSettings {
   showGrid3d?: boolean;
   lightingPreset?: LightingPreset;
   pose?: CharacterPose;
+  /** Per-part inner/outer visibility for the 3D preview. Absent in older projects. */
+  partLayerVisibility?: BodyPartLayerVisibility;
 }
 
 export interface KsspManifestLayer {
@@ -213,6 +218,22 @@ export function decodeBase64ToBytes(base64: string): Uint8ClampedArray {
   return new Uint8ClampedArray(buf.buffer, buf.byteOffset, buf.byteLength).slice();
 }
 
+function sanitizePartLayerVisibility(raw: unknown): BodyPartLayerVisibility | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const out = createDefaultPartLayerVisibility();
+  for (const kind of ['inner', 'outer'] as const) {
+    const layer = o[kind];
+    if (!layer || typeof layer !== 'object') continue;
+    const parts = layer as Record<string, unknown>;
+    for (const part of ALL_PART_IDS) {
+      const v = parts[part as BodyPartId];
+      if (typeof v === 'boolean') out[kind][part] = v;
+    }
+  }
+  return out;
+}
+
 function sanitizeEditorSettings(raw: unknown): ProjectEditorSettings | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const o = raw as Record<string, unknown>;
@@ -231,6 +252,8 @@ function sanitizeEditorSettings(raw: unknown): ProjectEditorSettings | undefined
   if (typeof o.pose === 'string' && VALID_POSES.has(o.pose as CharacterPose)) {
     out.pose = o.pose as CharacterPose;
   }
+  const parts = sanitizePartLayerVisibility(o.partLayerVisibility);
+  if (parts) out.partLayerVisibility = parts;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

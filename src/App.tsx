@@ -24,6 +24,7 @@ import {
 } from './engine/projectStorage';
 import { getSkinHeight } from './engine/SkinTexture';
 import { useEditorStore } from './stores/editorStore';
+import { createDefaultPartLayerVisibility } from './engine/partVisibility';
 import { getCompositeBuffer, useSkinStore } from './stores/skinStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useMountOnce } from './hooks/useMountOnce';
@@ -78,12 +79,17 @@ function collectEditorSettings(): ProjectEditorSettings {
     showGrid3d: ed.viewport.showGrid,
     lightingPreset: ed.lighting.preset,
     pose: ed.viewport.pose,
+    partLayerVisibility: ed.partLayerVisibility,
   };
 }
 
 function applyEditorSettings(settings: ProjectEditorSettings | undefined): void {
-  if (!settings) return;
   const ed = useEditorStore.getState();
+  // Always replace: a project without saved visibility must not inherit the previous project's.
+  ed.setPartLayerVisibilityState(
+    settings?.partLayerVisibility ?? createDefaultPartLayerVisibility(),
+  );
+  if (!settings) return;
   if (
     typeof settings.showPixelGrid2d === 'boolean' &&
     settings.showPixelGrid2d !== ed.showPixelGrid2d

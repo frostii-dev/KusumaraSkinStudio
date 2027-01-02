@@ -14,6 +14,12 @@ export type BodyPartId =
 
 export type BodyPartVisibility = Record<BodyPartId, boolean>;
 
+/** Independent visibility for each body part's inner (base) and outer (overlay) layer. */
+export interface BodyPartLayerVisibility {
+  inner: BodyPartVisibility;
+  outer: BodyPartVisibility;
+}
+
 export type FaceId = 'top' | 'bottom' | 'right' | 'front' | 'left' | 'back';
 
 export type ToolId =

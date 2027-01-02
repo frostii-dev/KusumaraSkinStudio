@@ -4,7 +4,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
   AnimationMode,
   BodyPartId,
-  BodyPartVisibility,
+  BodyPartLayerVisibility,
+
   CameraViewPreset,
   CharacterPose,
   CloneSourcePoint,
@@ -34,7 +35,7 @@ import { applyLayerOpacity, getSkinHeight, upgradeLegacyToModern } from './SkinT
 import { findUVRectAt, getBoxFaceUvCorners, getPartDimensions } from './SkinUV';
 import { computeBrushFaceOverlay } from './brushCursor';
 import {
-  createDefaultPartVisibility,
+  createDefaultPartLayerVisibility,
   isPartLayerMeshVisible,
 } from './partVisibility';
 import {
@@ -435,7 +436,8 @@ export class SkinRenderer {
   private currentShowOuter = true;
   private currentShowPixelGrid3d = false;
   private currentLightingPreset: LightingSettings['preset'] = 'flat';
-  private currentPartVisibility: BodyPartVisibility = createDefaultPartVisibility();
+  private currentPartLayerVisibility: BodyPartLayerVisibility =
+    createDefaultPartLayerVisibility();
   private currentPose: CharacterPose = DEFAULT_POSE_ID;
   private poseTransitionActive = false;
   private lastPoseTime = 0;
@@ -919,11 +921,11 @@ export class SkinRenderer {
       const dims = getPartDimensions(spec.part, model);
       const baseVisible = isPartLayerMeshVisible(
         this.currentShowBase,
-        this.currentPartVisibility[spec.part],
+        this.currentPartLayerVisibility.inner[spec.part],
       );
       const outerVisible = isPartLayerMeshVisible(
         this.currentShowOuter,
-        this.currentPartVisibility[spec.part],
+        this.currentPartLayerVisibility.outer[spec.part],
       );
 
       const baseGeo = createMinecraftBoxGeometry(
@@ -1014,7 +1016,8 @@ export class SkinRenderer {
   }
 
   private syncCapeVisibility(): void {
-    this.capeMesh.visible = this.capeEquipped && this.currentPartVisibility.body;
+    // The cape is worn over the body's base skin, so it follows the body's inner visibility.
+    this.capeMesh.visible = this.capeEquipped && this.currentPartLayerVisibility.inner.body;
   }
 
   private syncCapeTransform(dtSec: number, immediate: boolean): void {
@@ -1123,7 +1126,7 @@ export class SkinRenderer {
     this.baseMeshes.forEach((mesh, part) => {
       const visible = isPartLayerMeshVisible(
         this.currentShowBase,
-        this.currentPartVisibility[part],
+        this.currentPartLayerVisibility.inner[part],
       );
       mesh.visible = visible;
       const grid = this.gridBaseMeshes.get(part);
@@ -1132,7 +1135,7 @@ export class SkinRenderer {
     this.outerMeshes.forEach((mesh, part) => {
       const visible = isPartLayerMeshVisible(
         this.currentShowOuter,
-        this.currentPartVisibility[part],
+        this.currentPartLayerVisibility.outer[part],
       );
       mesh.visible = visible;
       const grid = this.gridOuterMeshes.get(part);
@@ -1151,11 +1154,15 @@ export class SkinRenderer {
   }
 
   /**
-   * Immediately updates visibility of individual body parts (affecting both inner and outer
-   * geometry of each part) without rebuilding meshes, modifying textures, or moving the camera.
+   * Immediately updates visibility of each body part's inner and outer geometry independently.
+   * Hidden meshes are set invisible (not rendered and not raycast). Meshes are not rebuilt, the
+   * skin texture is not modified, and the camera does not move.
    */
-  public setPartVisibility(visibility: BodyPartVisibility): void {
-    this.currentPartVisibility = { ...visibility };
+  public setPartVisibility(visibility: BodyPartLayerVisibility): void {
+    this.currentPartLayerVisibility = {
+      inner: { ...visibility.inner },
+      outer: { ...visibility.outer },
+    };
     this.applyEffectiveVisibility();
     this.lastBrushKey = '';
     this.requestRender();
