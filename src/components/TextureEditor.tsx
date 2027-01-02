@@ -2323,7 +2323,7 @@ export const TextureEditor: React.FC = () => {
       <div
         data-toolbar="2d"
         onContextMenu={handle2dToolbarContextMenu}
-        className="flex min-h-[5.6rem] shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
+        className="flex shrink-0 flex-wrap content-center items-center justify-between gap-x-2 gap-y-1 border-b border-[#2b303a] bg-[#16191e] px-2.5 py-1"
       >
         <div className="flex flex-wrap items-center gap-1">
           {TOOLS_2D_GROUPS.map((group, gIdx) => (
