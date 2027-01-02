@@ -20,6 +20,7 @@ import {
   Sliders,
   SunMedium,
   Thermometer,
+  Droplet,
   Trash2,
   TrendingUp,
   Unlock,
@@ -239,6 +240,15 @@ const ADJUSTMENT_VISUALS: Record<
     iconColor: 'text-[#d4d4d8]',
     accentHex: '#a1a1aa',
     Icon: Thermometer,
+  },
+  alpha: {
+    badge: 'ALP',
+    label: 'Make Opaque',
+    iconBg: 'bg-[#102a2a]',
+    iconBorder: 'border-[#2f6b66]',
+    iconColor: 'text-[#5eead4]',
+    accentHex: '#2dd4bf',
+    Icon: Droplet,
   },
 };
 
@@ -924,6 +934,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
           if (canMoveDown) reorderLayers(layer.id, currentLayers[layerIdx - 1].id, 'below');
         },
         onMergeDown: () => requestMergeDown(layer),
+        onMakeOpaque: () => {
+          selectLayer(layer.id);
+          useEditorStore.getState().setShowMakeOpaqueDialog(true);
+        },
         onClearLayerPixels: () => {
           selectLayer(layer.id);
           const res = clearSelectedLayer();
@@ -1213,6 +1227,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               >
                 <Thermometer className="h-3.5 w-3.5 text-[#a3e635]" />
                 <span>New Tone &amp; Color Adjustment</span>
+              </button>
+              <button
+                type="button"
+                data-testid="layer-stack-add-alpha-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('alpha');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Droplet className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New Make Opaque Layer</span>
               </button>
               <div className="my-1 h-px bg-[#262b34]" />
               <button

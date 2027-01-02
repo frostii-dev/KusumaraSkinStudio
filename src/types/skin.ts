@@ -209,7 +209,7 @@ export type ImportSkinMode =
   | 'replace-layer'
   | 'replace-project';
 
-export type AdjustmentType = 'recolor' | 'curves' | 'hsv' | 'tone';
+export type AdjustmentType = 'recolor' | 'curves' | 'hsv' | 'tone' | 'alpha';
 
 export interface RecolorParams {
   sourceColor: string;

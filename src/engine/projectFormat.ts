@@ -37,7 +37,13 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024; // 64 MB uncompressed total
 const SAFE_LAYER_FILE_RE = /^layers\/[a-zA-Z0-9._-]+\.png$/;
 const SAFE_MASK_FILE_RE = /^masks\/[a-zA-Z0-9._-]+\.png$/;
 const SAFE_PREVIEW_FILE_RE = /^previews\/[a-zA-Z0-9._-]+\.png$/;
-const VALID_ADJUSTMENT_TYPES = new Set<AdjustmentType>(['recolor', 'curves', 'hsv', 'tone']);
+const VALID_ADJUSTMENT_TYPES = new Set<AdjustmentType>([
+  'recolor',
+  'curves',
+  'hsv',
+  'tone',
+  'alpha',
+]);
 const VALID_LIGHTING_PRESETS = new Set<LightingPreset>(['flat', 'soft', 'directional']);
 const VALID_POSES = new Set<CharacterPose>([
   'hero',

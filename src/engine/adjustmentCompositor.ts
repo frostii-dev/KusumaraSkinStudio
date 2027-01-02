@@ -3,6 +3,7 @@ import { SKIN_WIDTH, getSkinHeight } from './SkinTexture';
 import { applyHsvPixelWithContext, prepareHsvContext } from './hsvAdjust';
 import { applyRecolorPixelWithContext, prepareRecolorContext } from './recolor';
 import { buildCurvesLUT, isIdentityCurve } from './curves';
+import { makeOpaqueAlpha } from './alphaRule';
 import {
   applyTonePixelWithContext,
   isIdentityTone,
@@ -135,6 +136,21 @@ export function applyAdjustmentLayerToBuffer(
   let recolorCtx = null;
   let hsvCtx = null;
   let toneCtx: ToneContext | null = null;
+
+  if (layer.adjustmentType === 'alpha') {
+    // Make Opaque as a non-destructive layer: only alpha changes, RGB is untouched.
+    for (let p = 0; p < totalPixels; p++) {
+      const i = p * 4;
+      const origA = buffer[i + 3];
+      if (origA === 0 || origA === 255) continue;
+      let maskVal = maskEnabled ? sampleMaskValue(mask, p, totalPixels) : 255;
+      if (maskEnabled && maskInverted) maskVal = 255 - maskVal;
+      const weight = (maskVal / 255) * opacity;
+      const nextA = makeOpaqueAlpha(origA, weight);
+      if (nextA !== origA) buffer[i + 3] = nextA;
+    }
+    return;
+  }
 
   if (layer.adjustmentType === 'curves' && layer.curves) {
     const c = layer.curves;

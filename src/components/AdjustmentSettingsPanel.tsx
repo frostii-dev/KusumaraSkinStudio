@@ -45,6 +45,7 @@ const ADJUSTMENT_TYPE_OPTIONS: Array<{ value: AdjustmentType; label: string }> =
   { value: 'curves', label: 'RGB Curves' },
   { value: 'hsv', label: 'Hue & Saturation' },
   { value: 'tone', label: 'Tone & Color' },
+  { value: 'alpha', label: 'Make Opaque' },
 ];
 
 type CurveChannel = 'rgb' | 'r' | 'g' | 'b';
@@ -648,6 +649,13 @@ export const AdjustmentSettingsPanel: React.FC<AdjustmentSettingsPanelProps> = (
               updateAdjustmentParams(layer.id, { curves: next }, Boolean(coalesced))
             }
           />
+        )}
+
+        {adjustmentType === 'alpha' && (
+          <p className="text-[10px] leading-relaxed text-[#98a2b1]" data-testid="alpha-controls">
+            Translucent pixels below (alpha 1–254) become fully opaque. RGB is kept, and fully
+            transparent pixels stay transparent. Use the layer mask to limit where it applies.
+          </p>
         )}
 
         {adjustmentType === 'tone' && (

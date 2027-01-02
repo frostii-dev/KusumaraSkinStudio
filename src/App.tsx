@@ -48,6 +48,9 @@ const RecentProjectsDialog = lazy(() =>
 const ColorAdjustDialog = lazy(() =>
   import('./components/ColorAdjustDialog').then((m) => ({ default: m.ColorAdjustDialog })),
 );
+const MakeOpaqueDialog = lazy(() =>
+  import('./components/MakeOpaqueDialog').then((m) => ({ default: m.MakeOpaqueDialog })),
+);
 const CapeGalleryDialog = lazy(() =>
   import('./components/CapeGalleryDialog').then((m) => ({ default: m.CapeGalleryDialog })),
 );
@@ -143,6 +146,9 @@ export default function App() {
   const showRecentProjectsDialog = useEditorStore((s) => s.showRecentProjectsDialog);
   const setShowRecentProjectsDialog = useEditorStore((s) => s.setShowRecentProjectsDialog);
   const showColorAdjustDialog = useEditorStore((s) => s.showColorAdjustDialog);
+  const showMakeOpaqueDialog = useEditorStore((s) => s.showMakeOpaqueDialog);
+  const setShowMakeOpaqueDialog = useEditorStore((s) => s.setShowMakeOpaqueDialog);
+  const makeOpaqueMounted = useMountOnce(showMakeOpaqueDialog);
   const showImportDialog = useEditorStore((s) => s.showImportDialog);
   const showExportDialog = useEditorStore((s) => s.showExportDialog);
   const showCapeGallery = useEditorStore((s) => s.showCapeGallery);
@@ -439,6 +445,9 @@ export default function App() {
               open={showColorAdjustDialog}
               onOpenChange={setShowColorAdjustDialog}
             />
+          )}
+          {makeOpaqueMounted && (
+            <MakeOpaqueDialog open={showMakeOpaqueDialog} onOpenChange={setShowMakeOpaqueDialog} />
           )}
           {capeGalleryMounted && <CapeGalleryDialog />}
         </Suspense>

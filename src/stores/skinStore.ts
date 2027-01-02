@@ -182,6 +182,8 @@ function getAdjustmentLabel(type: AdjustmentType): string {
       return 'Hue & Saturation';
     case 'tone':
       return 'Tone & Color';
+    case 'alpha':
+      return 'Make Opaque';
   }
 }
 

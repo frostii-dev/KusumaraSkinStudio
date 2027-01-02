@@ -865,6 +865,8 @@ export interface LayerRowMenuContext {
   onMoveUp: () => void;
   onMoveDown: () => void;
   onMergeDown: () => void;
+  /** Opens the Make Opaque dialog for raster layers. */
+  onMakeOpaque?: () => void;
   onClearLayerPixels: () => void;
   onDeleteLayer: () => void;
 }
@@ -1053,6 +1055,18 @@ export function buildLayerRowContextMenu(ctx: LayerRowMenuContext): ContextMenuN
   if (!isAdj) {
     nodes.push(
       { kind: 'separator', id: 'layer-sep-px' },
+      ...(ctx.onMakeOpaque
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'layer-make-opaque',
+              label: 'Make Opaque…',
+              icon: 'sliders' as const,
+              disabled: ctx.layer.locked,
+              onSelect: ctx.onMakeOpaque,
+            },
+          ]
+        : []),
       {
         kind: 'item',
         id: 'layer-clear-pixels',

@@ -71,6 +71,7 @@ interface EditorStoreState {
   showExportDialog: boolean;
   showRecentProjectsDialog: boolean;
   showColorAdjustDialog: boolean;
+  showMakeOpaqueDialog: boolean;
   toast: ToastMessage | null;
 
   setLayout: (layout: WorkspaceLayout) => void;
@@ -121,6 +122,7 @@ interface EditorStoreState {
   setShowExportDialog: (open: boolean) => void;
   setShowRecentProjectsDialog: (open: boolean) => void;
   setShowColorAdjustDialog: (open: boolean) => void;
+  setShowMakeOpaqueDialog: (open: boolean) => void;
 
   showToast: (text: string, tone?: 'neutral' | 'success' | 'error') => void;
   clearToast: () => void;
@@ -164,6 +166,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   showExportDialog: false,
   showRecentProjectsDialog: false,
   showColorAdjustDialog: false,
+  showMakeOpaqueDialog: false,
   toast: null,
 
   setLayout: (layout) => set({ layout }),
@@ -304,6 +307,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   setShowExportDialog: (showExportDialog) => set({ showExportDialog }),
   setShowRecentProjectsDialog: (showRecentProjectsDialog) => set({ showRecentProjectsDialog }),
   setShowColorAdjustDialog: (showColorAdjustDialog) => set({ showColorAdjustDialog }),
+  setShowMakeOpaqueDialog: (showMakeOpaqueDialog) => set({ showMakeOpaqueDialog }),
 
   showToast: (text, tone = 'neutral') => {
     if (toastTimer) window.clearTimeout(toastTimer);
