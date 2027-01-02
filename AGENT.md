@@ -680,7 +680,7 @@ Layout decisions read shared media queries from `src/lib/responsive.ts`; don't h
 
 - **Phone** (`PHONE_QUERY`): `max-width: 767.98px`, or `max-height: 500px` with a coarse pointer (phones in landscape). Shows one pane at a time with 3D Viewer / 2D Texture tabs.
 - **Stacked** (`STACKED_QUERY`): `max-width: 1023.98px`. Tablets and narrow laptops stack the 3D and 2D panes vertically with the resizable divider.
-- **Docked Layers panel** (`DOCKED_LAYERS_QUERY`): open by default only when the viewport is not phone-sized, so the panel doesn't cover the editor on first load.
+- **Docked Layers panel** (`isDockedLayersViewport()`): open by default when the viewport is at least 768 px wide and not a short touch viewport (`not` cannot follow `and` in a media query, so the check is composed in code), so the panel doesn't cover the editor on first load.
 - Verified on production build at 1440×900, 1280×720, 1024×768, 820×1180, 844×390, and 390×844 for horizontal overflow and off-screen controls (none found). The console was clean.
 
 ## Checkerboard Pattern Presets (`src/engine/checkerPatterns.ts`, `src/engine/advancedBrushes.ts`, `src/engine/brushStrokeRunner.ts`, `src/components/BrushSettingsPanel.tsx`)

@@ -9,7 +9,16 @@
  */
 export const PHONE_QUERY = '(max-width: 767.98px), (max-height: 500px) and (pointer: coarse)';
 export const STACKED_QUERY = '(max-width: 1023.98px)';
-export const DOCKED_LAYERS_QUERY = '(min-width: 768px) and not ((max-height: 500px) and (pointer: coarse))';
+/**
+ * `not` cannot follow `and` in a media query, so the docked check is composed in code:
+ * wide enough, and not a short touch viewport (phone landscape).
+ */
+export const DOCKED_LAYERS_WIDTH_QUERY = '(min-width: 768px)';
+export const SHORT_TOUCH_QUERY = '(max-height: 500px) and (pointer: coarse)';
+
+export function isDockedLayersViewport(): boolean {
+  return matchesQuery(DOCKED_LAYERS_WIDTH_QUERY) && !matchesQuery(SHORT_TOUCH_QUERY);
+}
 
 export function matchesQuery(query: string): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;

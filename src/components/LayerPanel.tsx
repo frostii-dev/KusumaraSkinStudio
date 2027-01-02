@@ -982,7 +982,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
     <aside
       data-testid="layer-panel"
       aria-label="Layers panel"
-      className="relative flex h-full w-72 shrink-0 flex-col border-l border-[#2b303a] bg-[#16191e] text-[#e8ecf2] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-[min(18rem,88vw)] max-md:shadow-2xl"
+      className="relative flex h-full w-72 shrink-0 flex-col border-l border-[#2b303a] bg-[#16191e] text-[#e8ecf2] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-[min(18rem,88vw)] max-md:shadow-2xl md:h-auto md:self-stretch md:mb-16"
     >
       {/* Header */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-[#262b34] px-2.5">
