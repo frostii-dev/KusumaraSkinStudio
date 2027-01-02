@@ -119,13 +119,14 @@ const Appearance2dContent: React.FC = () => {
 
       <div className="space-y-1.5">
         <span className={HEADING}>Background</span>
+        <p className="text-[10px] leading-snug text-[#7b8594]">Sets the backdrop and the checkerboard tiles.</p>
         <div className="grid grid-cols-3 gap-1">
           {BACKGROUND_PRESETS_2D.map((p) => (
             <Tooltip key={p.id}>
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  onClick={() => setBackground2d(p.hex)}
+                  onClick={() => setBackground2d(p.hex, p.light)}
                   aria-pressed={a.background === p.hex}
                   aria-label={`2D background ${p.label}`}
                   className={cn(

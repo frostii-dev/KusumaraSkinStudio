@@ -73,14 +73,18 @@ export const DEFAULT_GRID_3D: Grid3dAppearance = {
   autoFade: false,
 };
 
-/** Preset solid backgrounds for the 2D editor. */
-export const BACKGROUND_PRESETS_2D: Array<{ id: string; label: string; hex: string }> = [
-  { id: 'default', label: 'Default', hex: '#1b1f26' },
-  { id: 'ink', label: 'Ink', hex: '#0b0d10' },
-  { id: 'graphite', label: 'Graphite', hex: '#2a2f38' },
-  { id: 'slate', label: 'Slate', hex: '#4b5563' },
-  { id: 'paper', label: 'Paper', hex: '#e5e9f0' },
-  { id: 'lime-ink', label: 'Lime ink', hex: '#1a2412' },
+/**
+ * Background presets for the 2D editor. Each preset sets the backdrop colour (`hex`) and the
+ * two checkerboard tile colours, so the choice is visible whether or not the checkerboard is on.
+ * The default preset matches DEFAULT_APPEARANCE_2D exactly.
+ */
+export const BACKGROUND_PRESETS_2D: Array<{ id: string; label: string; hex: string; light: string }> = [
+  { id: 'default', label: 'Default', hex: '#1b1f26', light: '#232830' },
+  { id: 'ink', label: 'Ink', hex: '#0b0d10', light: '#121519' },
+  { id: 'graphite', label: 'Graphite', hex: '#2a2f38', light: '#333944' },
+  { id: 'slate', label: 'Slate', hex: '#4b5563', light: '#57626f' },
+  { id: 'paper', label: 'Paper', hex: '#e5e9f0', light: '#f5f7fa' },
+  { id: 'lime-ink', label: 'Lime ink', hex: '#1a2412', light: '#223018' },
 ];
 
 export function clamp(v: number, min: number, max: number): number {

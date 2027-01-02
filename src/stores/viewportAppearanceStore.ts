@@ -22,7 +22,8 @@ interface ViewportAppearanceState {
   appearance2d: Appearance2d;
   grid3d: Grid3dAppearance;
 
-  setBackground2d: (hex: string) => void;
+  /** Sets the backdrop. With `light`, also sets the checker light tile (presets). Dark tile follows the backdrop. */
+  setBackground2d: (hex: string, light?: string) => void;
   setChecker2d: (patch: Partial<CheckerAppearance>) => void;
   setGrid2d: (patch: Partial<Grid2dAppearance>) => void;
   setBackgroundGrid2d: (on: boolean) => void;
@@ -44,8 +45,18 @@ const initial = {
 export const useViewportAppearanceStore = create<ViewportAppearanceState>((set) => ({
   ...initial,
 
-  setBackground2d: (hex) =>
-    set((s) => ({ appearance2d: { ...s.appearance2d, background: hex } })),
+  setBackground2d: (hex, light) =>
+    set((s) => ({
+      appearance2d: {
+        ...s.appearance2d,
+        background: hex,
+        checker: {
+          ...s.appearance2d.checker,
+          dark: hex,
+          ...(light ? { light } : {}),
+        },
+      },
+    })),
 
   setChecker2d: (patch) =>
     set((s) => ({
