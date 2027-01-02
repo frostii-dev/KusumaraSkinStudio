@@ -599,3 +599,32 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 5. **Measured**: synthetic `pointermove` dispatch on the SV area, median 0.9 ms, p95 1.0 ms, max 1.3 ms, with the store untouched during the drag. This measures handler cost, not the native input path, so it is not a direct like-for-like comparison with the baseline above.
 6. **Verified** (production build, `/tmp/pw/bg-new.mjs`): SV drags (synthetic and real mouse), hue drag (ends at 359, no snap-back), valid HEX and RGB entry, 10 open/close cycles, Escape closes only the picker and leaves the parent panel open, no console warnings or errors.
 7. **Not yet tested**: low-end hardware, touch input, and a mid-drag screenshot of the 3D background. Both were on the plan but not run.
+
+## Make Opaque (Alpha Editing) (`src/engine/alphaRule.ts`, `src/engine/alphaOps.ts`, `src/engine/alphaWorkflow.ts`, `src/engine/adjustmentCompositor.ts`, `src/components/MakeOpaqueDialog.tsx`)
+
+- **Rule** (`makeOpaqueAlpha(alpha, weight)`): alpha 1–254 moves to 255. Alpha 0 and 255 are never changed. RGB is kept (straight alpha). An optional weight in 0..1 scales the change, which is how selection and layer-mask coverage are applied.
+- **Raster apply** (`makeTranslucentPixelsOpaque`): writes alpha only on the active layer. Scope is the whole layer or the current selection. Selection bounds and the layer mask are respected. The result is one `commitHistory` entry holding the old RGBA for every changed pixel, so undo restores the original data exactly.
+- **Preview**: `countMakeOpaqueCandidates` counts pixels that would change without mutating the buffer. The dialog shows this count before applying.
+- **Non-destructive**: an `alpha` adjustment layer (Make Opaque) uses the same `makeOpaqueAlpha` rule inside `applyAdjustmentLayerToBuffer`. It honors layer opacity and the mask, and the source layer is unchanged.
+- **Entry points**: layer right-click menu "Make Opaque…" (raster layers only) opens `MakeOpaqueDialog`. The layer stack menu has "New Make Opaque Layer".
+- **Project format**: `alpha` is in the adjustment-type whitelist in `projectFormat.ts`.
+- **Tests**: `src/engine/alphaOps.test.ts` covers the rule, weight scaling, alpha 0 preservation, selection scope, layer-mask blocking, undo reversal, and the adjustment layer.
+- **Not implemented**: a separate "only partially transparent" toggle. The rule already leaves alpha 255 unchanged, so "all visible" and "partial only" give the same result.
+
+## Constrain Drawing to Skin Area (`src/engine/drawConstraint.ts`, `src/engine/PaintingEngine.ts`, `src/engine/advancedBrushes.ts`, `src/engine/skinDesignBrushes.ts`, `src/components/BrushSettingsPanel.tsx`)
+
+- **Modes** (`DrawConstraintMode`, stored in `toolStore.drawConstraint`):
+  - `unrestricted` (Off): no mask.
+  - `skin-regions`: only pixels inside recognized Minecraft UV rects for the active model (classic or slim) and layer (base or outer).
+  - `uv-region`: only the body part selected in the part selector. Disabled until a part is selected.
+- **Source of truth**: `getSkinUVRects` in `SkinUV.ts`. The mask is built from the rects, so the Skin Regions mask is exactly the union of the UV rects. Unused texture space is blocked unless the mode is Off.
+- **Caching**: `getDrawConstraintMask` caches each mask by (mode, model, format, layer, part). Pointer moves do not rebuild it.
+- **Enforcement at the pixel-write stage**, not by visual clipping:
+  - `PaintContext.drawMask` is checked in `isPixelAllowed`, which all pencil/brush/eraser writes pass through via `expandWithSymmetry` and `applyPixelsToBuffer`.
+  - `isFloodAllowed` applies it during bucket fill, so the fill cannot leak through blocked pixels.
+  - Advanced and design brushes write through `recordPixelWrite(ctx, …)`, which rejects any pixel where `drawMask[idx] !== 1`.
+  - Fill Selection (`selectionWorkflow.ts`) passes the mask too.
+  - All seven paint-context sites in `TextureEditor.tsx` and `SkinViewport.tsx` pass `drawMask`.
+- **UI**: a "Constrain to Skin Area" control in the brush settings popover, shown for pixel tools that have size or opacity. It has tooltips, an active-mode label, and pressed state. Styling follows the dark-gray and lime theme.
+- **Tests**: `src/engine/drawConstraint.test.ts` covers the classic and slim masks, the outer layer, a single part, 64x32 layouts, large brush stamps, erasing near a boundary, bucket fill containment, and the no-mask path.
+- **Known gap**: "Current UV Part" is shown as inactive but not visually disabled while no part is selected. Clicks are ignored, and the tooltip says to select a part first.
