@@ -17,6 +17,7 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { SegmentedButton, SegmentedGroup } from './ui/segmented';
 import { buildCurvesLUT, getDefaultCurvesPoints } from '../engine/curves';
+import { createDefaultToneParams } from '../engine/toneAdjust';
 import {
   createDefaultCurvesParams,
   createDefaultHsvParams,
@@ -35,6 +36,7 @@ import type {
   HsvParams,
   RecolorParams,
   SkinLayer,
+  ToneParams,
 } from '../types/skin';
 import { cn } from '../lib/utils';
 
@@ -42,6 +44,7 @@ const ADJUSTMENT_TYPE_OPTIONS: Array<{ value: AdjustmentType; label: string }> =
   { value: 'recolor', label: 'Recolor' },
   { value: 'curves', label: 'RGB Curves' },
   { value: 'hsv', label: 'Hue & Saturation' },
+  { value: 'tone', label: 'Tone & Color' },
 ];
 
 type CurveChannel = 'rgb' | 'r' | 'g' | 'b';
@@ -460,6 +463,7 @@ export const AdjustmentSettingsPanel: React.FC<AdjustmentSettingsPanelProps> = (
   const recolor: RecolorParams = layer.recolor ?? createDefaultRecolorParams();
   const curves: CurvesParams = layer.curves ?? createDefaultCurvesParams();
   const hsv: HsvParams = layer.hsv ?? createDefaultHsvParams();
+  const tone: ToneParams = layer.tone ?? createDefaultToneParams();
   const hasMask = layerMasks.has(layer.id);
   const isEditingMask = hasMask && activeMaskLayerId === layer.id;
   const maskEnabled = layer.maskEnabled !== false;
@@ -471,6 +475,10 @@ export const AdjustmentSettingsPanel: React.FC<AdjustmentSettingsPanelProps> = (
 
   const patchHsv = (partial: Partial<HsvParams>, coalesced = false) => {
     updateAdjustmentParams(layer.id, { hsv: { ...hsv, ...partial } }, coalesced);
+  };
+
+  const patchTone = (partial: Partial<ToneParams>, coalesced = false) => {
+    updateAdjustmentParams(layer.id, { tone: { ...tone, ...partial } }, coalesced);
   };
 
   const handleResetMask = (fill: 'white' | 'black') => {
@@ -640,6 +648,101 @@ export const AdjustmentSettingsPanel: React.FC<AdjustmentSettingsPanelProps> = (
               updateAdjustmentParams(layer.id, { curves: next }, Boolean(coalesced))
             }
           />
+        )}
+
+        {adjustmentType === 'tone' && (
+          <div className="space-y-2" data-testid="tone-controls">
+            <SliderRow
+              label="Exposure"
+              value={Math.round(tone.exposure * 10)}
+              display={`${(tone.exposure > 0 ? '+' : '') + tone.exposure.toFixed(1)} EV`}
+              min={-30}
+              max={30}
+              testId="tone-exposure-slider"
+              onChange={(v) => patchTone({ exposure: v / 10 }, true)}
+            />
+            <SliderRow
+              label="Brightness"
+              value={tone.brightness}
+              display={`${tone.brightness > 0 ? '+' : ''}${tone.brightness}`}
+              min={-100}
+              max={100}
+              testId="tone-brightness-slider"
+              onChange={(brightness) => patchTone({ brightness }, true)}
+            />
+            <SliderRow
+              label="Contrast"
+              value={tone.contrast}
+              display={`${tone.contrast > 0 ? '+' : ''}${tone.contrast}`}
+              min={-100}
+              max={100}
+              testId="tone-contrast-slider"
+              onChange={(contrast) => patchTone({ contrast }, true)}
+            />
+            <SliderRow
+              label="Gamma"
+              value={Math.round(tone.gamma * 100)}
+              display={tone.gamma.toFixed(2)}
+              min={10}
+              max={300}
+              testId="tone-gamma-slider"
+              onChange={(v) => patchTone({ gamma: v / 100 }, true)}
+            />
+            <SliderRow
+              label="Temperature"
+              value={tone.temperature}
+              display={`${tone.temperature > 0 ? '+' : ''}${tone.temperature}`}
+              min={-100}
+              max={100}
+              testId="tone-temperature-slider"
+              onChange={(temperature) => patchTone({ temperature }, true)}
+            />
+            <SliderRow
+              label="Tint"
+              value={tone.tint}
+              display={`${tone.tint > 0 ? '+' : ''}${tone.tint}`}
+              min={-100}
+              max={100}
+              testId="tone-tint-slider"
+              onChange={(tint) => patchTone({ tint }, true)}
+            />
+            <SliderRow
+              label="Posterize"
+              value={tone.posterize}
+              display={tone.posterize === 0 ? 'Off' : `${tone.posterize} levels`}
+              min={0}
+              max={32}
+              testId="tone-posterize-slider"
+              onChange={(posterize) => patchTone({ posterize: posterize === 1 ? 2 : posterize }, true)}
+            />
+            <div className="flex items-center justify-between pt-0.5 text-[10px]">
+              <span className="text-[#98a2b1]">Grayscale</span>
+              <Switch
+                aria-label="Grayscale"
+                checked={tone.grayscale}
+                onCheckedChange={(grayscale) => patchTone({ grayscale }, false)}
+              />
+            </div>
+            <div className="flex items-center justify-between pt-0.5 text-[10px]">
+              <span className="text-[#98a2b1]">Invert</span>
+              <Switch
+                aria-label="Invert"
+                checked={tone.invert}
+                onCheckedChange={(invert) => patchTone({ invert }, false)}
+              />
+            </div>
+            <Button
+              variant="secondary"
+              size="xs"
+              className="h-6 w-full text-[10px]"
+              onClick={() =>
+                updateAdjustmentParams(layer.id, { tone: createDefaultToneParams() }, false)
+              }
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset Tone & Color
+            </Button>
+          </div>
         )}
 
         {adjustmentType === 'hsv' && (

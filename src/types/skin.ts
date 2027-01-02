@@ -209,7 +209,7 @@ export type ImportSkinMode =
   | 'replace-layer'
   | 'replace-project';
 
-export type AdjustmentType = 'recolor' | 'curves' | 'hsv';
+export type AdjustmentType = 'recolor' | 'curves' | 'hsv' | 'tone';
 
 export interface RecolorParams {
   sourceColor: string;
@@ -247,6 +247,28 @@ export interface HsvParams {
   strength: number;
 }
 
+/** Parameters for a non-destructive "Tone & Color" adjustment layer. */
+export interface ToneParams {
+  /** Exposure in stops: -3 .. +3 (0 = unchanged). */
+  exposure: number;
+  /** Brightness: -100 .. +100. */
+  brightness: number;
+  /** Contrast: -100 .. +100. */
+  contrast: number;
+  /** Gamma: 0.1 .. 3 (1 = unchanged). Values above 1 brighten midtones. */
+  gamma: number;
+  /** Temperature: -100 (cool/blue) .. +100 (warm/orange). */
+  temperature: number;
+  /** Tint: -100 (green) .. +100 (magenta). */
+  tint: number;
+  /** Convert to grayscale (Rec. 709 luma). */
+  grayscale: boolean;
+  /** Posterize level count: 0 = off, otherwise 2 .. 32. */
+  posterize: number;
+  /** Invert RGB channels. */
+  invert: boolean;
+}
+
 export interface SkinLayer {
   id: string;
   name: string;
@@ -263,6 +285,7 @@ export interface SkinLayer {
   recolor?: RecolorParams;
   curves?: CurvesParams;
   hsv?: HsvParams;
+  tone?: ToneParams;
   /** Whether the layer mask is active (defaults to true when omitted). */
   maskEnabled?: boolean;
   /** Whether the grayscale mask overlay preview is shown in the 2D canvas. */
@@ -366,6 +389,7 @@ export type HistoryEntry =
           | 'recolor'
           | 'curves'
           | 'hsv'
+          | 'tone'
           | 'maskEnabled'
           | 'maskVisible'
           | 'maskInverted'
@@ -385,6 +409,7 @@ export type HistoryEntry =
           | 'recolor'
           | 'curves'
           | 'hsv'
+          | 'tone'
           | 'maskEnabled'
           | 'maskVisible'
           | 'maskInverted'

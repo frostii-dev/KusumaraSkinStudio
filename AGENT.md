@@ -579,3 +579,13 @@ Breakpoints are read with `useMediaQuery()` (`useSyncExternalStore` over `matchM
 - **Mask representation**: every operation returns a normalized `SelectionRect` with a full-size mask, via `maskToSelectionRect()`, or `null` when empty. Inputs are never mutated. Selection changes are not recorded in history, which matches the existing selection behaviour.
 - **Not implemented yet**: feather (selection masks are binary, so feathering needs a soft-mask model), polygonal lasso, and saved or named selections.
 - **Tests**: `src/engine/selectionOps.test.ts` (11 tests).
+
+## Tone & Color Adjustment Layer (`src/engine/toneAdjust.ts`, `src/engine/adjustmentCompositor.ts`, `src/components/AdjustmentSettingsPanel.tsx`)
+
+1. **Non-destructive type**: `AdjustmentType` includes `'tone'`. Parameters live in `SkinLayer.tone` (`ToneParams`) and never touch pixel buffers. The layer is created from **Add Adjustment → Tone & Color** (`LayerPanel.tsx`) or the layer context menu.
+2. **Parameters** (`clampToneParams` sanitizes them): `exposure` (−3…+3 EV), `brightness` and `contrast` (−100…+100), `gamma` (0.1…3), `temperature` and `tint` (−100…+100), `grayscale`, `invert`, and `posterize` (0 = off, 2…32 levels). Operations run in a fixed order: exposure → brightness → contrast → gamma → temperature → tint → grayscale → posterize → invert. Math runs on sRGB 0–255 values, not linear light.
+3. **Pipeline**: `applyAdjustmentLayerToBuffer` builds a tonal lookup table once per pass and then applies the per-pixel ops. Opacity, masks (including `maskInverted`), and transparent pixels follow the same rules as the other adjustment types. An identity layer is skipped.
+4. **Editing & history**: sliders, switches, and **Reset Tone & Color** in `AdjustmentSettingsPanel.tsx` use `updateAdjustmentParams` with coalesced slider steps, so each drag makes one undo step. Duplicating, copying metadata (`cloneSkinLayerMeta`), and history snapshots all carry `tone`.
+5. **Persistence**: `projectFormat.ts` saves `tone` in `manifest.json` and validates each field on load, falling back to defaults for missing or invalid values.
+6. **Tests**: `src/engine/toneAdjust.test.ts` covers identity, exposure clamping, invert and grayscale, posterize, temperature direction, parameter sanitizing, transparency and opacity handling, black-mask bypass, clone metadata, and a `.kssp` save/load round trip.
+7. **Not yet implemented**: Levels, Color Balance, Exposure/Gamma as separate layers, color lookup/palette mapping, clipping to the layer below, and a non-destructive option in `ColorAdjustDialog`.

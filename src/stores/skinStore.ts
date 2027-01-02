@@ -47,6 +47,7 @@ import {
 } from '../engine/projectFormat';
 import { HistoryManager, type LayerMetaPatch } from '../engine/HistoryManager';
 import { applyHistoryChanges } from '../engine/PaintingEngine';
+import { clampToneParams, createDefaultToneParams } from '../engine/toneAdjust';
 
 export const BASE_LAYER_ID = 'layer-base';
 
@@ -179,6 +180,8 @@ function getAdjustmentLabel(type: AdjustmentType): string {
       return 'RGB Curves';
     case 'hsv':
       return 'Hue & Saturation';
+    case 'tone':
+      return 'Tone & Color';
   }
 }
 
@@ -190,6 +193,7 @@ export type AdjustmentUpdatePatch = Partial<
     | 'recolor'
     | 'curves'
     | 'hsv'
+    | 'tone'
     | 'maskEnabled'
     | 'maskVisible'
     | 'maskInverted'
@@ -474,6 +478,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       recolor: createDefaultRecolorParams(),
       curves: createDefaultCurvesParams(),
       hsv: createDefaultHsvParams(),
+      tone: createDefaultToneParams(),
     };
     const emptyBuf = createEmptyLayerBuffer(state.format);
     layerBuffers.set(newId, emptyBuf);
@@ -534,6 +539,7 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       if (!nextLayer.recolor) nextLayer.recolor = createDefaultRecolorParams();
       if (!nextLayer.curves) nextLayer.curves = createDefaultCurvesParams();
       if (!nextLayer.hsv) nextLayer.hsv = createDefaultHsvParams();
+      if (!nextLayer.tone) nextLayer.tone = createDefaultToneParams();
     }
     if (updates.recolor !== undefined) {
       before.recolor = target.recolor ? { ...target.recolor } : undefined;
@@ -556,6 +562,11 @@ export const useSkinStore = create<SkinStoreState>((set, get) => ({
       before.hsv = target.hsv ? { ...target.hsv } : undefined;
       after.hsv = { ...updates.hsv };
       nextLayer.hsv = { ...updates.hsv };
+    }
+    if (updates.tone !== undefined) {
+      before.tone = target.tone ? { ...target.tone } : undefined;
+      after.tone = { ...updates.tone };
+      nextLayer.tone = { ...updates.tone };
     }
     if (updates.maskEnabled !== undefined) {
       const prevEnabled = target.maskEnabled !== false;

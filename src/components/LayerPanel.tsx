@@ -19,6 +19,7 @@ import {
   Scan,
   Sliders,
   SunMedium,
+  Thermometer,
   Trash2,
   TrendingUp,
   Unlock,
@@ -229,6 +230,15 @@ const ADJUSTMENT_VISUALS: Record<
     iconColor: 'text-[#fbbf24]',
     accentHex: '#f59e0b',
     Icon: SunMedium,
+  },
+  tone: {
+    badge: 'TON',
+    label: 'Tone & Color',
+    iconBg: 'bg-[#1d2129]',
+    iconBorder: 'border-[#4b5563]',
+    iconColor: 'text-[#d4d4d8]',
+    accentHex: '#a1a1aa',
+    Icon: Thermometer,
   },
 };
 
@@ -1057,6 +1067,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
                 <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
                 <span>Hue &amp; Saturation</span>
               </button>
+              <button
+                type="button"
+                data-testid="add-adjustment-tone"
+                onClick={() => {
+                  setAdjustMenuOpen(false);
+                  createAdjustmentLayer('tone');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Thermometer className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>Tone &amp; Color</span>
+              </button>
             </PopoverContent>
           </Popover>
 
@@ -1182,6 +1204,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onImportAsLayer }) => {
               >
                 <Contrast className="h-3.5 w-3.5 text-[#a3e635]" />
                 <span>New HSV Adjustment</span>
+              </button>
+              <button
+                type="button"
+                data-testid="layer-stack-add-tone-btn"
+                onClick={() => {
+                  setMenuOpen(false);
+                  createAdjustmentLayer('tone');
+                }}
+                className="studio-menu-item justify-start px-2"
+              >
+                <Thermometer className="h-3.5 w-3.5 text-[#a3e635]" />
+                <span>New Tone &amp; Color Adjustment</span>
               </button>
               <div className="my-1 h-px bg-[#262b34]" />
               <button

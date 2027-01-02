@@ -14,6 +14,7 @@ export type LayerMetaPatch = Partial<
     | 'recolor'
     | 'curves'
     | 'hsv'
+    | 'tone'
     | 'maskEnabled'
     | 'maskVisible'
     | 'maskInverted'

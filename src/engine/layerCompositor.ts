@@ -581,6 +581,7 @@ export function cloneSkinLayerMeta(layer: SkinLayer): SkinLayer {
         }
       : {}),
     ...(layer.hsv ? { hsv: { ...layer.hsv } } : {}),
+    ...(layer.tone ? { tone: { ...layer.tone } } : {}),
     ...(layer.maskEnabled !== undefined ? { maskEnabled: layer.maskEnabled } : {}),
     ...(layer.maskVisible !== undefined ? { maskVisible: layer.maskVisible } : {}),
     ...(layer.maskInverted !== undefined ? { maskInverted: layer.maskInverted } : {}),

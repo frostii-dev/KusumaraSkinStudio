@@ -5,6 +5,7 @@ import type {
   CurvesParams,
   CurvesPoint,
   HsvParams,
+  ToneParams,
   LayerBlendMode,
   LayerId,
   LightingPreset,
@@ -17,6 +18,7 @@ import { SKIN_WIDTH, createEmptyLayerBuffer, getSkinHeight } from './SkinTexture
 import { VALID_BLEND_MODES, compositeLayerStack } from './layerCompositor';
 import { findBaseLayer, normalizeSingleBaseLayer } from './baseLayer';
 import { decodePngToRgba, encodeRgbaToPng } from './pngCodec';
+import { clampToneParams } from './toneAdjust';
 
 // Official native .kssp ZIP archive format
 export const PROJECT_FORMAT_MAGIC = 'kusumara-skin-studio-project';
@@ -35,7 +37,7 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024; // 64 MB uncompressed total
 const SAFE_LAYER_FILE_RE = /^layers\/[a-zA-Z0-9._-]+\.png$/;
 const SAFE_MASK_FILE_RE = /^masks\/[a-zA-Z0-9._-]+\.png$/;
 const SAFE_PREVIEW_FILE_RE = /^previews\/[a-zA-Z0-9._-]+\.png$/;
-const VALID_ADJUSTMENT_TYPES = new Set<AdjustmentType>(['recolor', 'curves', 'hsv']);
+const VALID_ADJUSTMENT_TYPES = new Set<AdjustmentType>(['recolor', 'curves', 'hsv', 'tone']);
 const VALID_LIGHTING_PRESETS = new Set<LightingPreset>(['flat', 'soft', 'directional']);
 const VALID_POSES = new Set<CharacterPose>([
   'hero',
@@ -80,6 +82,7 @@ export interface KsspManifestLayer {
   recolor?: RecolorParams;
   curves?: CurvesParams;
   hsv?: HsvParams;
+  tone?: ToneParams;
   maskEnabled?: boolean;
   maskVisible?: boolean;
   maskInverted?: boolean;
@@ -278,6 +281,7 @@ export function serializeKsspProject(input: SerializeProjectInput): Uint8Array {
             }
           : {}),
         ...(layer.hsv ? { hsv: { ...layer.hsv } } : {}),
+        ...(layer.tone ? { tone: { ...layer.tone } } : {}),
         ...(layer.maskEnabled !== undefined ? { maskEnabled: Boolean(layer.maskEnabled) } : {}),
         ...(layer.maskVisible !== undefined ? { maskVisible: Boolean(layer.maskVisible) } : {}),
         ...(layer.maskInverted !== undefined ? { maskInverted: Boolean(layer.maskInverted) } : {}),
@@ -542,6 +546,7 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
       const rawRecolor = l.recolor as Record<string, unknown> | undefined;
       const rawCurves = l.curves as Record<string, unknown> | undefined;
       const rawHsv = l.hsv as Record<string, unknown> | undefined;
+      const rawTone = l.tone as Record<string, unknown> | undefined;
 
       const layerMeta: SkinLayer = {
         id: l.id,
@@ -599,6 +604,21 @@ export function parseKsspProject(bytes: Uint8Array): LoadedKsspProject {
                   typeof rawHsv.colorizeColor === 'string' ? rawHsv.colorizeColor : '#84cc16',
                 strength: typeof rawHsv.strength === 'number' ? rawHsv.strength : 1,
               },
+            }
+          : {}),
+        ...(rawTone
+          ? {
+              tone: clampToneParams({
+                exposure: typeof rawTone.exposure === 'number' ? rawTone.exposure : 0,
+                brightness: typeof rawTone.brightness === 'number' ? rawTone.brightness : 0,
+                contrast: typeof rawTone.contrast === 'number' ? rawTone.contrast : 0,
+                gamma: typeof rawTone.gamma === 'number' ? rawTone.gamma : 1,
+                temperature: typeof rawTone.temperature === 'number' ? rawTone.temperature : 0,
+                tint: typeof rawTone.tint === 'number' ? rawTone.tint : 0,
+                grayscale: rawTone.grayscale === true,
+                posterize: typeof rawTone.posterize === 'number' ? rawTone.posterize : 0,
+                invert: rawTone.invert === true,
+              }),
             }
           : {}),
         ...(typeof l.maskEnabled === 'boolean' ? { maskEnabled: l.maskEnabled } : {}),

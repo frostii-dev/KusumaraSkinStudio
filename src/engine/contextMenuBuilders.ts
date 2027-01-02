@@ -1141,6 +1141,13 @@ export function buildLayerEmptyContextMenu(ctx: LayerEmptyMenuContext): ContextM
           icon: 'sun',
           onSelect: () => ctx.onCreateAdjustment('hsv'),
         },
+        {
+          kind: 'item',
+          id: 'layers-adj-tone',
+          label: 'Tone & Color',
+          icon: 'sun',
+          onSelect: () => ctx.onCreateAdjustment('tone'),
+        },
       ],
     },
   ];
