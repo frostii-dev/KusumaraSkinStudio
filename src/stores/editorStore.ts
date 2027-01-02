@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DOCKED_LAYERS_QUERY, matchesQuery } from '../lib/responsive';
 import {
   loadViewportPreferences,
   saveViewportPreferences,
@@ -179,7 +180,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   showCapeGallery: false,
 
   // Docked on desktop; starts closed on phone-sized screens so it doesn't cover the workspace.
-  showLayerPanel: typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches,
+  showLayerPanel: typeof window === 'undefined' || matchesQuery(DOCKED_LAYERS_QUERY),
   showNewSkinDialog: false,
   showImportDialog: false,
   showExportDialog: false,

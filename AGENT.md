@@ -673,3 +673,12 @@ Display-only settings for the 2D texture editor and the 3D preview. They never c
 - Grid lines are snapped to texel boundaries in device pixels.
 
 Tests: `viewportAppearance.test.ts` (defaults, contrast, checker sizing, grid visibility, normalization) and `viewportAppearanceStore.test.ts` (2D and 3D state stay independent, each reset is scoped). Browser-checked on the production build (port 4173): 2D popover changes and persistence, reset, 3D grid style section, and no console warnings.
+
+## Responsive Breakpoints (`src/lib/responsive.ts`, `src/components/WorkspaceSplitPane.tsx`)
+
+Layout decisions read shared media queries from `src/lib/responsive.ts`; don't hard-code widths elsewhere.
+
+- **Phone** (`PHONE_QUERY`): `max-width: 767.98px`, or `max-height: 500px` with a coarse pointer (phones in landscape). Shows one pane at a time with 3D Viewer / 2D Texture tabs.
+- **Stacked** (`STACKED_QUERY`): `max-width: 1023.98px`. Tablets and narrow laptops stack the 3D and 2D panes vertically with the resizable divider.
+- **Docked Layers panel** (`DOCKED_LAYERS_QUERY`): open by default only when the viewport is not phone-sized, so the panel doesn't cover the editor on first load.
+- Verified on production build at 1440×900, 1280×720, 1024×768, 820×1180, 844×390, and 390×844 for horizontal overflow and off-screen controls (none found). The console was clean.

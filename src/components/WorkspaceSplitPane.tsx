@@ -1,5 +1,6 @@
 import React, { useState, useSyncExternalStore } from 'react';
 import { Group, Panel, Separator, useGroupRef } from 'react-resizable-panels';
+import { PHONE_QUERY, STACKED_QUERY } from '../lib/responsive';
 import type { WorkspaceLayout } from '../types/skin';
 import { cn } from '../lib/utils';
 
@@ -16,8 +17,6 @@ const PANE_DEFAULT_SIZE = '50%';
 // Phone: one pane at a time, switched with tabs.
 // Tablet: panes stacked vertically with the resizable divider.
 // Desktop: panes side by side.
-const PHONE_QUERY = '(max-width: 767.98px)';
-const STACKED_QUERY = '(max-width: 1023.98px)';
 
 function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
